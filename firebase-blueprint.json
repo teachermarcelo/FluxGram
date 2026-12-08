@@ -1,0 +1,184 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado do operador autenticado no FluxGram.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "InstagramAccount": {
+      "title": "InstagramAccount",
+      "description": "Conta Profissional do Instagram conectada pelo usuário via Meta OAuth ou sandbox.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "igBusinessAccountId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "metaPageId": { "type": "string", "maxLength": 64 },
+        "loginConfigId": { "type": "string", "maxLength": 64 },
+        "connectionMethod": { "type": "string", "enum": ["meta_oauth", "sandbox"] },
+        "webhookSubscribed": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["connected", "paused", "disconnected"] },
+        "messagesSentCount": { "type": "integer" },
+        "leadsCapturedCount": { "type": "integer" },
+        "activeConversationsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "igBusinessAccountId",
+        "username",
+        "displayName",
+        "metaPageId",
+        "loginConfigId",
+        "connectionMethod",
+        "webhookSubscribed",
+        "status",
+        "messagesSentCount",
+        "leadsCapturedCount",
+        "activeConversationsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Contato capturado via Instagram Direct ou comentário.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instagramAccountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "igScopedId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "tags": { "type": "array" },
+        "handoffToHuman": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "resolved", "archived"] },
+        "lastMessagePreview": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "instagramAccountId",
+        "igScopedId",
+        "username",
+        "fullName",
+        "tags",
+        "handoffToHuman",
+        "status",
+        "lastMessagePreview",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiAgent": {
+      "title": "AiAgent",
+      "description": "Configuração de persona e comportamento de um Agente de IA para Instagram Direct.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "persona": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "responseStyle": { "type": "string", "enum": ["precise", "balanced", "creative"] },
+        "maxReplyLength": { "type": "string", "enum": ["short", "medium", "detailed"] },
+        "fallbackMessage": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "persona",
+        "responseStyle",
+        "maxReplyLength",
+        "fallbackMessage",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Workflow": {
+      "title": "Workflow",
+      "description": "Fluxo de automação visual com gatilho e sequência de ações.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instagramAccountId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "triggerType": { "type": "string", "enum": ["dm_keyword", "comment_keyword", "first_message", "story_reply"] },
+        "triggerKeywords": { "type": "array" },
+        "steps": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "executionsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "instagramAccountId",
+        "name",
+        "triggerType",
+        "triggerKeywords",
+        "steps",
+        "isActive",
+        "executionsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis privados dos usuários autenticados."
+    },
+    "/instagramAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/InstagramAccount" },
+      "description": "Contas Profissionais do Instagram conectadas por cada usuário."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Leads e conversas capturadas vinculadas a uma conta Instagram conectada."
+    },
+    "/aiAgents/{agentId}": {
+      "schema": { "$ref": "#/entities/AiAgent" },
+      "description": "Agentes de IA com persona e estilo de resposta configurados pelo usuário."
+    },
+    "/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/Workflow" },
+      "description": "Fluxos visuais de automação com gatilhos e ações encadeadas."
+    }
+  }
+}

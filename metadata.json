@@ -1,0 +1,6 @@
+{
+  "name": "FluxGram",
+  "description": "Plataforma de automação de Instagram Direct com fluxo conversacional, Webhooks da Meta Graph API e agente de IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

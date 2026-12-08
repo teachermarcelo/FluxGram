@@ -1,0 +1,351 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTagList(tags) {
+      return tags is list
+        && tags.size() <= 10
+        && (tags.size() == 0 || (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 40));
+    }
+
+    function isValidKeywordList(keywords) {
+      return keywords is list
+        && keywords.size() <= 10
+        && (keywords.size() == 0 || (keywords[0] is string && keywords[0].size() >= 1 && keywords[0].size() <= 60));
+    }
+
+    function isValidStepList(steps) {
+      return steps is list
+        && steps.size() >= 1
+        && steps.size() <= 8
+        && steps[0] is map
+        && steps[0].keys().hasAll(['id', 'type', 'label', 'content', 'buttonLabel', 'buttonUrl', 'crmTag', 'aiAgentId'])
+        && steps[0].keys().hasOnly(['id', 'type', 'label', 'content', 'buttonLabel', 'buttonUrl', 'crmTag', 'aiAgentId'])
+        && steps[0].id is string && steps[0].id.size() >= 1 && steps[0].id.size() <= 64
+        && steps[0].type is string && steps[0].type in ['send_text', 'send_button_link', 'save_crm', 'ai_agent']
+        && steps[0].label is string && steps[0].label.size() <= 120
+        && steps[0].content is string && steps[0].content.size() <= 2000
+        && steps[0].buttonLabel is string && steps[0].buttonLabel.size() <= 80
+        && steps[0].buttonUrl is string && steps[0].buttonUrl.size() <= 500
+        && steps[0].crmTag is string && steps[0].crmTag.size() <= 40
+        && steps[0].aiAgentId is string && steps[0].aiAgentId.size() <= 128;
+    }
+
+    // Entity Validator: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.role is string && data.role == 'owner'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity Validator: InstagramAccount
+    function isValidInstagramAccount(data) {
+      return data.keys().hasAll([
+          'ownerId', 'igBusinessAccountId', 'username', 'displayName',
+          'metaPageId', 'loginConfigId', 'connectionMethod', 'webhookSubscribed',
+          'status', 'messagesSentCount', 'leadsCapturedCount', 'activeConversationsCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'igBusinessAccountId', 'username', 'displayName',
+          'metaPageId', 'loginConfigId', 'connectionMethod', 'webhookSubscribed',
+          'status', 'messagesSentCount', 'leadsCapturedCount', 'activeConversationsCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.igBusinessAccountId is string
+          && data.igBusinessAccountId.size() >= 1
+          && data.igBusinessAccountId.size() <= 64
+          && data.igBusinessAccountId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.metaPageId is string && data.metaPageId.size() <= 64
+        && data.loginConfigId is string && data.loginConfigId.size() <= 64
+        && data.connectionMethod is string && data.connectionMethod in ['meta_oauth', 'sandbox']
+        && data.webhookSubscribed is bool
+        && data.status is string && data.status in ['connected', 'paused', 'disconnected']
+        && data.messagesSentCount is int && data.messagesSentCount >= 0 && data.messagesSentCount <= 100000000
+        && data.leadsCapturedCount is int && data.leadsCapturedCount >= 0 && data.leadsCapturedCount <= 100000000
+        && data.activeConversationsCount is int && data.activeConversationsCount >= 0 && data.activeConversationsCount <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity Validator: Lead
+    function isValidLead(data) {
+      return data.keys().hasAll([
+          'ownerId', 'instagramAccountId', 'igScopedId', 'username', 'fullName',
+          'tags', 'handoffToHuman', 'status', 'lastMessagePreview',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'instagramAccountId', 'igScopedId', 'username', 'fullName',
+          'tags', 'handoffToHuman', 'status', 'lastMessagePreview',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && isValidId(data.instagramAccountId)
+        && data.igScopedId is string
+          && data.igScopedId.size() >= 1
+          && data.igScopedId.size() <= 64
+          && data.igScopedId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+        && data.fullName is string && data.fullName.size() <= 120
+        && isValidTagList(data.tags)
+        && data.handoffToHuman is bool
+        && data.status is string && data.status in ['active', 'resolved', 'archived']
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity Validator: AiAgent
+    function isValidAiAgent(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'persona', 'responseStyle', 'maxReplyLength',
+          'fallbackMessage', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'persona', 'responseStyle', 'maxReplyLength',
+          'fallbackMessage', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.persona is string && data.persona.size() >= 1 && data.persona.size() <= 4000
+        && data.responseStyle is string && data.responseStyle in ['precise', 'balanced', 'creative']
+        && data.maxReplyLength is string && data.maxReplyLength in ['short', 'medium', 'detailed']
+        && data.fallbackMessage is string && data.fallbackMessage.size() >= 1 && data.fallbackMessage.size() <= 500
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity Validator: Workflow
+    function isValidWorkflow(data) {
+      return data.keys().hasAll([
+          'ownerId', 'instagramAccountId', 'name', 'triggerType', 'triggerKeywords',
+          'steps', 'isActive', 'executionsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'instagramAccountId', 'name', 'triggerType', 'triggerKeywords',
+          'steps', 'isActive', 'executionsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.instagramAccountId is string && data.instagramAccountId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.triggerType is string && data.triggerType in ['dm_keyword', 'comment_keyword', 'first_message', 'story_reply']
+        && isValidKeywordList(data.triggerKeywords)
+        && isValidStepList(data.steps)
+        && data.isActive is bool
+        && data.executionsCount is int && data.executionsCount >= 0 && data.executionsCount <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function ownsInstagramAccount(accountId) {
+      return exists(/databases/$(database)/documents/instagramAccounts/$(accountId))
+        && get(/databases/$(database)/documents/instagramAccounts/$(accountId)).data.ownerId == request.auth.uid;
+    }
+
+    // 1. Users (Private PII - Owner only, no list)
+    match /users/{userId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'email', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // 2. Instagram Accounts (Owner scoped)
+    match /instagramAccounts/{accountId} {
+      allow get: if isVerifiedUser()
+        && isValidId(accountId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(accountId)
+        && isValidInstagramAccount(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(accountId)
+        && isValidInstagramAccount(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'username', 'webhookSubscribed', 'status', 'loginConfigId', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'messagesSentCount', 'leadsCapturedCount', 'activeConversationsCount', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(accountId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 3. Leads (Owner scoped + relational check to parent Instagram account)
+    match /leads/{leadId} {
+      allow get: if isVerifiedUser()
+        && isValidId(leadId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsInstagramAccount(incoming().instagramAccountId);
+
+      allow update: if isVerifiedUser()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && incoming().instagramAccountId == existing().instagramAccountId
+        && incoming().igScopedId == existing().igScopedId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['handoffToHuman', 'status', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'tags', 'lastMessagePreview', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(leadId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 4. AI Agents (Owner scoped)
+    match /aiAgents/{agentId} {
+      allow get: if isVerifiedUser()
+        && isValidId(agentId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(agentId)
+        && isValidAiAgent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(agentId)
+        && isValidAiAgent(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'persona', 'responseStyle', 'maxReplyLength', 'fallbackMessage', 'isActive', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(agentId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 5. Workflows (Owner scoped + optional linked account ownership verification)
+    match /workflows/{workflowId} {
+      allow get: if isVerifiedUser()
+        && isValidId(workflowId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(workflowId)
+        && isValidWorkflow(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().instagramAccountId == '' || (isValidId(incoming().instagramAccountId) && ownsInstagramAccount(incoming().instagramAccountId)));
+
+      allow update: if isVerifiedUser()
+        && isValidId(workflowId)
+        && isValidWorkflow(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (incoming().instagramAccountId == '' || (isValidId(incoming().instagramAccountId) && ownsInstagramAccount(incoming().instagramAccountId)))
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'instagramAccountId', 'name', 'triggerType', 'triggerKeywords', 'steps', 'isActive', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['executionsCount', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(workflowId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
