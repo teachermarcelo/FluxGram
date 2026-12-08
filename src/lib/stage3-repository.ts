@@ -44,6 +44,8 @@ export interface WorkflowStep {
   aiAgentId: string;
 }
 
+export type TargetPostScope = 'any' | 'specific';
+
 export interface WorkflowRecord {
   id: string;
   ownerId: string;
@@ -51,6 +53,10 @@ export interface WorkflowRecord {
   name: string;
   triggerType: TriggerType;
   triggerKeywords: string[];
+  targetPostScope?: TargetPostScope;
+  targetPostId?: string;
+  targetPostCaption?: string;
+  targetPostPermalink?: string;
   steps: WorkflowStep[];
   isActive: boolean;
   executionsCount: number;
@@ -74,6 +80,10 @@ export interface SaveWorkflowInput {
   name: string;
   triggerType: TriggerType;
   triggerKeywords: string[];
+  targetPostScope?: TargetPostScope;
+  targetPostId?: string;
+  targetPostCaption?: string;
+  targetPostPermalink?: string;
   steps: WorkflowStep[];
   isActive: boolean;
 }
@@ -253,6 +263,14 @@ export async function saveWorkflow(ownerId: string, input: SaveWorkflowInput): P
   const safeAccountId = input.instagramAccountId.trim().slice(0, 128);
   const safeKeywords = sanitizeKeywords(input.triggerKeywords);
   const safeSteps = sanitizeSteps(input.steps);
+  const safePostScope: TargetPostScope =
+    input.targetPostScope === 'specific' ? 'specific' : 'any';
+  const safePostId =
+    safePostScope === 'specific' ? (input.targetPostId || '').trim().slice(0, 128) : '';
+  const safePostCaption =
+    safePostScope === 'specific' ? (input.targetPostCaption || '').trim().slice(0, 240) : '';
+  const safePostPermalink =
+    safePostScope === 'specific' ? sanitizeSafeUrl(input.targetPostPermalink || '') : '';
 
   if (input.id) {
     const path = `workflows/${input.id}`;
@@ -262,6 +280,10 @@ export async function saveWorkflow(ownerId: string, input: SaveWorkflowInput): P
         name: safeName,
         triggerType: input.triggerType,
         triggerKeywords: safeKeywords,
+        targetPostScope: safePostScope,
+        targetPostId: safePostId,
+        targetPostCaption: safePostCaption,
+        targetPostPermalink: safePostPermalink,
         steps: safeSteps,
         isActive: input.isActive,
         updatedAt: serverTimestamp(),
@@ -281,6 +303,10 @@ export async function saveWorkflow(ownerId: string, input: SaveWorkflowInput): P
       name: safeName,
       triggerType: input.triggerType,
       triggerKeywords: safeKeywords,
+      targetPostScope: safePostScope,
+      targetPostId: safePostId,
+      targetPostCaption: safePostCaption,
+      targetPostPermalink: safePostPermalink,
       steps: safeSteps,
       isActive: input.isActive,
       executionsCount: 0,

@@ -160,6 +160,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'instagramAccountId', 'name', 'triggerType', 'triggerKeywords',
+          'targetPostScope', 'targetPostId', 'targetPostCaption', 'targetPostPermalink',
           'steps', 'isActive', 'executionsCount', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
@@ -167,6 +168,10 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.triggerType is string && data.triggerType in ['dm_keyword', 'comment_keyword', 'first_message', 'story_reply']
         && isValidKeywordList(data.triggerKeywords)
+        && (!('targetPostScope' in data) || (data.targetPostScope is string && data.targetPostScope in ['any', 'specific']))
+        && (!('targetPostId' in data) || (data.targetPostId is string && data.targetPostId.size() <= 128))
+        && (!('targetPostCaption' in data) || (data.targetPostCaption is string && data.targetPostCaption.size() <= 240))
+        && (!('targetPostPermalink' in data) || (data.targetPostPermalink is string && data.targetPostPermalink.size() <= 500))
         && isValidStepList(data.steps)
         && data.isActive is bool
         && data.executionsCount is int && data.executionsCount >= 0 && data.executionsCount <= 100000000
@@ -337,7 +342,9 @@ service cloud.firestore {
         && (incoming().instagramAccountId == '' || (isValidId(incoming().instagramAccountId) && ownsInstagramAccount(incoming().instagramAccountId)))
         && (
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'instagramAccountId', 'name', 'triggerType', 'triggerKeywords', 'steps', 'isActive', 'updatedAt'
+            'instagramAccountId', 'name', 'triggerType', 'triggerKeywords',
+            'targetPostScope', 'targetPostId', 'targetPostCaption', 'targetPostPermalink',
+            'steps', 'isActive', 'updatedAt'
           ]) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['executionsCount', 'updatedAt'])

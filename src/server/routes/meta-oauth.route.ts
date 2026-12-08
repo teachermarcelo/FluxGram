@@ -50,6 +50,20 @@ function encryptAccessToken(plainToken: string): EncryptedTokenRecord {
   };
 }
 
+function decryptAccessToken(record: EncryptedTokenRecord): string {
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    getEncryptionKey(),
+    Buffer.from(record.iv, 'hex'),
+  );
+  decipher.setAuthTag(Buffer.from(record.authTag, 'hex'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(record.ciphertext, 'hex')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}
+
 function getGraphApiVersion(): string {
   const version = process.env.META_GRAPH_API_VERSION?.trim() || 'v21.0';
   return /^v\d+\.\d+$/.test(version) ? version : 'v21.0';
@@ -453,6 +467,92 @@ export function createMetaOAuthRouter(): Router {
 
   router.get(['/auth/meta/callback', '/auth/meta/callback/'], (req, res) => {
     void handleMetaCallback(req, res);
+  });
+
+  // Lista postagens e Reels reais da conta conectada via OAuth (token permanece apenas no servidor)
+  router.get('/instagram/media', async (req: Request, res: Response) => {
+    const rawIgId =
+      typeof req.query.igBusinessAccountId === 'string'
+        ? req.query.igBusinessAccountId.trim()
+        : '';
+
+    if (!rawIgId || !/^[a-zA-Z0-9_-]{1,64}$/.test(rawIgId)) {
+      res.status(400).json({ error: 'igBusinessAccountId inválido.' });
+      return;
+    }
+
+    const encrypted = encryptedTokensByIgId.get(rawIgId);
+    if (!encrypted) {
+      res.json({
+        source: 'no_token',
+        posts: [],
+        message:
+          'Token OAuth ao vivo não está em sessão neste servidor. Reconecte via OAuth da Meta para listar seus posts automaticamente ou cole o link do post/Reel.',
+      });
+      return;
+    }
+
+    try {
+      const accessToken = decryptAccessToken(encrypted);
+      const version = getGraphApiVersion();
+      const fields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp';
+
+      const fetchMediaFrom = async (baseUrl: string) => {
+        const url = new URL(baseUrl);
+        url.searchParams.set('fields', fields);
+        url.searchParams.set('limit', '12');
+        url.searchParams.set('access_token', accessToken);
+        const resp = await fetch(url.toString());
+        if (!resp.ok) return null;
+        const json = (await resp.json()) as {
+          data?: Array<{
+            id?: string;
+            caption?: string;
+            media_type?: string;
+            media_url?: string;
+            thumbnail_url?: string;
+            permalink?: string;
+            timestamp?: string;
+          }>;
+        };
+        return json.data ?? [];
+      };
+
+      let rawPosts = await fetchMediaFrom(`https://graph.facebook.com/${version}/${rawIgId}/media`);
+      if (!rawPosts) {
+        rawPosts = await fetchMediaFrom(`https://graph.instagram.com/${version}/me/media`);
+      }
+
+      if (!rawPosts) {
+        res.status(502).json({
+          source: 'error',
+          posts: [],
+          error:
+            'A Meta não retornou as publicações desta conta. Verifique se a permissão instagram_basic está ativa na configuração.',
+        });
+        return;
+      }
+
+      const posts = rawPosts
+        .filter((p) => Boolean(p.id))
+        .map((p) => ({
+          id: p.id as string,
+          caption: (p.caption || 'Publicação sem legenda').slice(0, 220),
+          mediaType: p.media_type || 'IMAGE',
+          thumbnailUrl: p.thumbnail_url || p.media_url || '',
+          permalink: p.permalink || '',
+          timestamp: p.timestamp || '',
+        }));
+
+      res.json({ source: 'meta_live', posts });
+    } catch (error) {
+      console.error('Instagram media fetch error:', error);
+      res.status(500).json({
+        source: 'error',
+        posts: [],
+        error: 'Erro ao consultar as postagens da conta na API da Meta.',
+      });
+    }
   });
 
   return router;
