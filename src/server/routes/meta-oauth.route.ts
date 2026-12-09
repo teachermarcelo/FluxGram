@@ -69,6 +69,13 @@ export function getMetaGraphVersion(): string {
   return /^v\d+\.\d+$/.test(version) ? version : 'v21.0';
 }
 
+function readEnvInstagramToken(): string | null {
+  const raw = process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim();
+  if (!raw) return null;
+  const cleaned = raw.replace(/^["']+|["']+$/g, '').trim();
+  return cleaned || null;
+}
+
 export function getServerAccessTokenForIg(igBusinessAccountId: string): string | null {
   const record = encryptedTokensByIgId.get(igBusinessAccountId);
   if (record) {
@@ -78,13 +85,12 @@ export function getServerAccessTokenForIg(igBusinessAccountId: string): string |
       // continua para o fallback do servidor
     }
   }
-  const envToken = process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim();
-  return envToken || null;
+  return readEnvInstagramToken();
 }
 
 export function getActiveTokenIgAccountIds(): string[] {
   const ids = Array.from(encryptedTokensByIgId.keys());
-  if (process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim() && ids.length === 0) {
+  if (readEnvInstagramToken()) {
     ids.push('env_instagram_token');
   }
   return ids;
@@ -592,40 +598,79 @@ export function createMetaOAuthRouter(): Router {
 
     try {
       const version = getGraphApiVersion();
-      const fields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp';
+      const fullFields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp';
+      const basicFields = 'id,caption,media_type,permalink,timestamp';
+      const isIgToken = accessToken.startsWith('IG');
+      let lastMetaError = '';
 
-      const fetchMediaFrom = async (baseUrl: string) => {
-        const url = new URL(baseUrl);
-        url.searchParams.set('fields', fields);
-        url.searchParams.set('limit', '24');
-        url.searchParams.set('access_token', accessToken);
-        const resp = await fetch(url.toString());
-        if (!resp.ok) return null;
-        const json = (await resp.json()) as {
-          data?: Array<{
-            id?: string;
-            caption?: string;
-            media_type?: string;
-            media_url?: string;
-            thumbnail_url?: string;
-            permalink?: string;
-            timestamp?: string;
-          }>;
-        };
-        return json.data ?? [];
+      type RawMetaPost = {
+        id?: string;
+        caption?: string;
+        media_type?: string;
+        media_url?: string;
+        thumbnail_url?: string;
+        permalink?: string;
+        timestamp?: string;
       };
 
-      let rawPosts = await fetchMediaFrom(`https://graph.facebook.com/${version}/${rawIgId}/media`);
-      if (!rawPosts) {
-        rawPosts = await fetchMediaFrom(`https://graph.instagram.com/${version}/me/media`);
+      const fetchMediaFrom = async (
+        baseUrl: string,
+        fields: string,
+      ): Promise<RawMetaPost[] | null> => {
+        try {
+          const url = new URL(baseUrl);
+          url.searchParams.set('fields', fields);
+          url.searchParams.set('limit', '24');
+          url.searchParams.set('access_token', accessToken);
+          const resp = await fetch(url.toString());
+          const json = (await resp.json().catch(() => ({}))) as {
+            data?: RawMetaPost[];
+            error?: { message?: string; code?: number };
+          };
+          if (resp.ok && Array.isArray(json.data)) {
+            return json.data;
+          }
+          if (json.error?.message) {
+            lastMetaError = json.error.message;
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      };
+
+      const candidateUrls = isIgToken
+        ? [
+            `https://graph.instagram.com/${version}/me/media`,
+            `https://graph.instagram.com/me/media`,
+            `https://graph.instagram.com/${version}/${rawIgId}/media`,
+            `https://graph.facebook.com/${version}/${rawIgId}/media`,
+          ]
+        : [
+            `https://graph.facebook.com/${version}/${rawIgId}/media`,
+            `https://graph.instagram.com/${version}/me/media`,
+            `https://graph.instagram.com/me/media`,
+          ];
+
+      let rawPosts: RawMetaPost[] | null = null;
+      for (const endpoint of candidateUrls) {
+        rawPosts = await fetchMediaFrom(endpoint, fullFields);
+        if (rawPosts) break;
       }
 
       if (!rawPosts) {
+        for (const endpoint of candidateUrls.slice(0, 2)) {
+          rawPosts = await fetchMediaFrom(endpoint, basicFields);
+          if (rawPosts) break;
+        }
+      }
+
+      if (!rawPosts) {
+        const detail = lastMetaError ? ` Detalhe da Meta: ${lastMetaError}` : '';
         res.status(502).json({
           source: 'error',
           posts: [],
-          error:
-            'A Meta não retornou as publicações desta conta. Verifique se a permissão instagram_basic está ativa na configuração.',
+          error: `A Meta não retornou as publicações desta conta.${detail} Tente reconectar via OAuth ou atualizar o token META_INSTAGRAM_ACCESS_TOKEN.`,
         });
         return;
       }

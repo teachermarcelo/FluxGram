@@ -897,7 +897,8 @@ export function FlowBuilderView({
   const selectedAccount = accounts.find((a) => a.id === instagramAccountId) ?? accounts[0] ?? null;
   const hasLiveOAuthToken = Boolean(
     selectedAccount &&
-      diagnostics?.activeTokenIgAccountIds.includes(selectedAccount.igBusinessAccountId),
+      (diagnostics?.activeTokenIgAccountIds.includes(selectedAccount.igBusinessAccountId) ||
+        diagnostics?.activeTokenIgAccountIds.includes('env_instagram_token')),
   );
   const webhookCallbackUrl =
     typeof window !== 'undefined'
@@ -2424,6 +2425,7 @@ export function FlowBuilderView({
         open={postsModalOpen}
         onClose={() => setPostsModalOpen(false)}
         account={selectedAccount}
+        existingWorkflows={workflows}
         selectedPostId={targetPostId}
         selectedPostPermalink={targetPostPermalink}
         selectedPostCaption={targetPostCaption}
