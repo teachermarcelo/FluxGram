@@ -71,16 +71,23 @@ export function getMetaGraphVersion(): string {
 
 export function getServerAccessTokenForIg(igBusinessAccountId: string): string | null {
   const record = encryptedTokensByIgId.get(igBusinessAccountId);
-  if (!record) return null;
-  try {
-    return decryptAccessToken(record);
-  } catch {
-    return null;
+  if (record) {
+    try {
+      return decryptAccessToken(record);
+    } catch {
+      // continua para o fallback do servidor
+    }
   }
+  const envToken = process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim();
+  return envToken || null;
 }
 
 export function getActiveTokenIgAccountIds(): string[] {
-  return Array.from(encryptedTokensByIgId.keys());
+  const ids = Array.from(encryptedTokensByIgId.keys());
+  if (process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim() && ids.length === 0) {
+    ids.push('env_instagram_token');
+  }
+  return ids;
 }
 
 function getGraphApiVersion(): string {
@@ -572,19 +579,18 @@ export function createMetaOAuthRouter(): Router {
       return;
     }
 
-    const encrypted = encryptedTokensByIgId.get(rawIgId);
-    if (!encrypted) {
+    const accessToken = getServerAccessTokenForIg(rawIgId);
+    if (!accessToken) {
       res.json({
         source: 'no_token',
         posts: [],
         message:
-          'Token OAuth ao vivo não está em sessão neste servidor. Reconecte via OAuth da Meta para listar seus posts automaticamente ou cole o link do post/Reel.',
+          'Token OAuth ao vivo não está em sessão neste servidor. Reconecte via OAuth da Meta ou configure META_INSTAGRAM_ACCESS_TOKEN no servidor para listar seus posts automaticamente.',
       });
       return;
     }
 
     try {
-      const accessToken = decryptAccessToken(encrypted);
       const version = getGraphApiVersion();
       const fields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp';
 
@@ -699,8 +705,8 @@ export function createMetaOAuthRouter(): Router {
       return;
     }
 
-    const encrypted = encryptedTokensByIgId.get(rawIgId);
-    if (!encrypted) {
+    const accessToken = getServerAccessTokenForIg(rawIgId);
+    if (!accessToken) {
       res.json({
         mode: 'sandbox_draft',
         post: {
@@ -712,14 +718,16 @@ export function createMetaOAuthRouter(): Router {
           timestamp: new Date().toISOString(),
         },
         message:
-          'Post salvo como rascunho vinculado à automação (modo Sandbox). Para publicar no feed real do Instagram, conecte sua conta via OAuth da Meta com permissão instagram_content_publish.',
+          'Post salvo como rascunho vinculado à automação (modo Sandbox). Para publicar no feed real do Instagram, conecte sua conta via OAuth da Meta ou configure META_INSTAGRAM_ACCESS_TOKEN no servidor.',
       });
       return;
     }
 
     try {
-      const accessToken = decryptAccessToken(encrypted);
       const version = getGraphApiVersion();
+      const isIgToken = accessToken.startsWith('IG');
+      const graphHost = isIgToken ? 'https://graph.instagram.com' : 'https://graph.facebook.com';
+      const targetNode = isIgToken ? 'me' : rawIgId;
 
       const createPayload = new URLSearchParams({
         caption,
@@ -733,14 +741,11 @@ export function createMetaOAuthRouter(): Router {
         createPayload.set('image_url', parsedUrl.toString());
       }
 
-      const containerResp = await fetch(
-        `https://graph.facebook.com/${version}/${rawIgId}/media`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: createPayload.toString(),
-        },
-      );
+      const containerResp = await fetch(`${graphHost}/${version}/${targetNode}/media`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: createPayload.toString(),
+      });
       const containerData = (await containerResp.json()) as {
         id?: string;
         error?: { message?: string };
@@ -760,14 +765,11 @@ export function createMetaOAuthRouter(): Router {
         access_token: accessToken,
       });
 
-      const publishResp = await fetch(
-        `https://graph.facebook.com/${version}/${rawIgId}/media_publish`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: publishPayload.toString(),
-        },
-      );
+      const publishResp = await fetch(`${graphHost}/${version}/${targetNode}/media_publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: publishPayload.toString(),
+      });
       const publishData = (await publishResp.json()) as {
         id?: string;
         error?: { message?: string };

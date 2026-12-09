@@ -139,9 +139,16 @@ export function createInstagramWebhookRouter(): Router {
    * 2. POST /api/webhooks/instagram
    * Recebe eventos de mensagens Direct da Meta Graph API com validação HMAC-SHA256 obrigatória.
    */
-  router.post('/webhooks/instagram', (req: RawBodyRequest, res: Response) => {
+  router.post('/webhooks/instagram', async (req: RawBodyRequest, res: Response) => {
     const signatureHeader = req.header('X-Hub-Signature-256');
-    const signatureValid = verifyMetaSignature(req.rawBody, signatureHeader, getRuntimeAppSecret());
+    const rawBodyBuffer =
+      req.rawBody ??
+      (req.body !== undefined ? Buffer.from(JSON.stringify(req.body), 'utf8') : undefined);
+    const signatureValid = verifyMetaSignature(
+      rawBodyBuffer,
+      signatureHeader,
+      getRuntimeAppSecret(),
+    );
 
     if (!signatureValid) {
       instagramWebhookService.recordAuditEvent({
@@ -160,12 +167,18 @@ export function createInstagramWebhookRouter(): Router {
 
     const payload = req.body as MetaInstagramWebhookPayload;
 
-    // Resposta imediata (< 20s SLA da Meta) antes do processamento assíncrono de fluxos/IA
-    res.status(200).type('text/plain').send('EVENT_RECEIVED');
-
-    void dispatchIncomingDirectMessages(payload, 'live_meta').catch((error) => {
+    // Aguarda o envio da DM/resposta (com teto de 8s, bem abaixo do SLA de 20s da Meta)
+    // para que funções serverless (Vercel) não encerrem o processo antes de concluir a chamada à Meta.
+    try {
+      await Promise.race([
+        dispatchIncomingDirectMessages(payload, 'live_meta'),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+      ]);
+    } catch (error) {
       console.error('Erro ao processar evento do Webhook do Instagram:', error);
-    });
+    }
+
+    res.status(200).type('text/plain').send('EVENT_RECEIVED');
   });
 
   /**
@@ -402,12 +415,24 @@ export function createInstagramWebhookRouter(): Router {
             : 'short',
       }));
 
+    const resolveRequestBaseUrl = (r: Request): string | undefined => {
+      const host = (r.header('x-forwarded-host')?.split(',')[0] || r.header('host') || '').trim();
+      if (host && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host)) {
+        const proto = r.header('x-forwarded-proto')?.split(',')[0]?.trim() === 'http' ? 'http' : 'https';
+        return `${proto}://${host}`;
+      }
+      return undefined;
+    };
+
     automationEngine.syncState(syncedWorkflows, syncedAgents);
-    res.json({ ok: true, diagnostics: automationEngine.getDiagnostics() });
+    res.json({ ok: true, diagnostics: automationEngine.getDiagnostics(resolveRequestBaseUrl(req)) });
   });
 
-  router.get('/automation/diagnostics', (_req: Request, res: Response) => {
-    res.json(automationEngine.getDiagnostics());
+  router.get('/automation/diagnostics', (req: Request, res: Response) => {
+    const host = (req.header('x-forwarded-host')?.split(',')[0] || req.header('host') || '').trim();
+    const proto = req.header('x-forwarded-proto')?.split(',')[0]?.trim() === 'http' ? 'http' : 'https';
+    const baseUrl = host && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host) ? `${proto}://${host}` : undefined;
+    res.json(automationEngine.getDiagnostics(baseUrl));
   });
 
   return router;

@@ -75,18 +75,25 @@ function matchesKeywords(incomingText: string, keywords: string[]): boolean {
   });
 }
 
+function getGraphHostForToken(accessToken: string): string {
+  return accessToken.startsWith('IG')
+    ? 'https://graph.instagram.com'
+    : 'https://graph.facebook.com';
+}
+
 async function sendMetaCommentReply(
   commentId: string,
   message: string,
   accessToken: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const version = getMetaGraphVersion();
+  const graphHost = getGraphHostForToken(accessToken);
   const params = new URLSearchParams({
     message: message.slice(0, 1000),
     access_token: accessToken,
   });
 
-  const resp = await fetch(`https://graph.facebook.com/${version}/${commentId}/replies`, {
+  const resp = await fetch(`${graphHost}/${version}/${commentId}/replies`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
@@ -105,7 +112,10 @@ async function sendMetaDirectMessage(options: {
   accessToken: string;
 }): Promise<{ ok: boolean; error?: string }> {
   const version = getMetaGraphVersion();
-  const endpoint = `https://graph.facebook.com/${version}/${options.igBusinessAccountId}/messages`;
+  const isIgToken = options.accessToken.startsWith('IG');
+  const graphHost = getGraphHostForToken(options.accessToken);
+  const targetNode = isIgToken ? 'me' : options.igBusinessAccountId;
+  const endpoint = `${graphHost}/${version}/${targetNode}/messages`;
 
   const trySend = async (messageBody: Record<string, unknown>) => {
     const resp = await fetch(`${endpoint}?access_token=${encodeURIComponent(options.accessToken)}`, {
@@ -160,10 +170,17 @@ class AutomationEngineService {
     this.lastSyncedAt = new Date().toISOString();
   }
 
-  getDiagnostics() {
+  getDiagnostics(baseUrlOverride?: string) {
     const activeWorkflows = this.workflows.filter((w) => w.isActive);
     const activeTokenIgIds = getActiveTokenIgAccountIds();
-    const rawAppUrl = process.env.APP_URL?.trim() || 'http://localhost:3000';
+    const envBase =
+      process.env.APP_URL?.trim() ||
+      (process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
+        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
+        : process.env.VERCEL_URL?.trim()
+          ? `https://${process.env.VERCEL_URL.trim()}`
+          : '');
+    const rawAppUrl = baseUrlOverride || envBase || 'http://localhost:3000';
     const webhookUrl = `${rawAppUrl.replace(/\/+$/, '')}/api/webhooks/instagram`;
 
     return {
@@ -189,40 +206,57 @@ class AutomationEngineService {
     }
   }
 
+  private isAccountIdCompatible(workflowIgId: string, incomingIgId: string): boolean {
+    if (!workflowIgId) return true;
+    if (workflowIgId === incomingIgId) return true;
+    // Contas criadas em modo Sandbox têm IDs sintéticos (ex.: ig_sandbox_...) — permite disparo se houver fluxo ativo
+    if (!/^\d+$/.test(workflowIgId)) return true;
+    return false;
+  }
+
   private findMatchingCommentWorkflow(comment: NormalizedIncomingComment): SyncedWorkflow | null {
-    return (
-      this.workflows.find((wf) => {
-        if (!wf.isActive || wf.triggerType !== 'comment_keyword') return false;
-        if (wf.igBusinessAccountId && wf.igBusinessAccountId !== comment.instagramAccountId) {
-          return false;
-        }
-        if (
-          wf.targetPostScope === 'specific' &&
-          wf.targetPostId &&
-          !wf.targetPostId.startsWith('url_') &&
-          !wf.targetPostId.startsWith('draft_') &&
-          comment.mediaId &&
-          wf.targetPostId !== comment.mediaId
-        ) {
-          return false;
-        }
-        return matchesKeywords(comment.text, wf.triggerKeywords);
-      }) ?? null
+    const matchesPostAndKeyword = (wf: SyncedWorkflow) => {
+      if (!wf.isActive || wf.triggerType !== 'comment_keyword') return false;
+      if (
+        wf.targetPostScope === 'specific' &&
+        wf.targetPostId &&
+        !wf.targetPostId.startsWith('url_') &&
+        !wf.targetPostId.startsWith('draft_') &&
+        comment.mediaId &&
+        wf.targetPostId !== comment.mediaId
+      ) {
+        return false;
+      }
+      return matchesKeywords(comment.text, wf.triggerKeywords);
+    };
+
+    const exact = this.workflows.find(
+      (wf) =>
+        matchesPostAndKeyword(wf) &&
+        this.isAccountIdCompatible(wf.igBusinessAccountId, comment.instagramAccountId),
     );
+    if (exact) return exact;
+
+    // Fallback seguro para contas com ID de Página vs ID do Instagram no Login Unificado
+    return this.workflows.find((wf) => matchesPostAndKeyword(wf)) ?? null;
   }
 
   private findMatchingDmWorkflow(dm: NormalizedIncomingDM): SyncedWorkflow | null {
-    return (
-      this.workflows.find((wf) => {
-        if (!wf.isActive) return false;
-        if (wf.triggerType !== 'dm_keyword' && wf.triggerType !== 'first_message') return false;
-        if (wf.igBusinessAccountId && wf.igBusinessAccountId !== dm.instagramAccountId) {
-          return false;
-        }
-        if (wf.triggerType === 'first_message') return true;
-        return matchesKeywords(dm.text, wf.triggerKeywords);
-      }) ?? null
+    const matchesDm = (wf: SyncedWorkflow) => {
+      if (!wf.isActive) return false;
+      if (wf.triggerType !== 'dm_keyword' && wf.triggerType !== 'first_message') return false;
+      if (wf.triggerType === 'first_message') return true;
+      return matchesKeywords(dm.text, wf.triggerKeywords);
+    };
+
+    const exact = this.workflows.find(
+      (wf) =>
+        matchesDm(wf) &&
+        this.isAccountIdCompatible(wf.igBusinessAccountId, dm.instagramAccountId),
     );
+    if (exact) return exact;
+
+    return this.workflows.find((wf) => matchesDm(wf)) ?? null;
   }
 
   async processIncomingComment(comment: NormalizedIncomingComment): Promise<string> {
