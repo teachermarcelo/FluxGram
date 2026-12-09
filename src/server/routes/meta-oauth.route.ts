@@ -87,16 +87,72 @@ function getGraphApiVersion(): string {
   return getMetaGraphVersion();
 }
 
-function getBaseAppUrl(): string {
+function getBaseAppUrl(req?: Request): string {
   const raw = process.env.APP_URL?.trim();
   if (raw && /^https?:\/\//i.test(raw)) {
     return raw.replace(/\/+$/, '');
   }
+  const vercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  if (vercelProd && /^[a-zA-Z0-9.-]+$/.test(vercelProd)) {
+    return `https://${vercelProd}`;
+  }
+  const vercelUrl = process.env.VERCEL_URL?.trim();
+  if (vercelUrl && /^[a-zA-Z0-9.-]+$/.test(vercelUrl)) {
+    return `https://${vercelUrl}`;
+  }
+  const forwardedHost = req?.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost || req?.header('host')?.trim();
+  if (host && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host)) {
+    const proto = req?.header('x-forwarded-proto')?.split(',')[0]?.trim() === 'http' ? 'http' : 'https';
+    return `${proto}://${host}`;
+  }
   return 'http://localhost:3000';
 }
 
-function getMetaRedirectUri(): string {
-  return `${getBaseAppUrl()}/api/auth/meta/callback`;
+function getMetaRedirectUri(req?: Request): string {
+  return `${getBaseAppUrl(req)}/api/auth/meta/callback`;
+}
+
+function createSignedOAuthState(redirectUri: string, secret: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      ts: Date.now(),
+      redirectUri,
+      nonce: crypto.randomBytes(12).toString('hex'),
+    }),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySignedOAuthState(state: string, secret: string): PendingOAuthState | null {
+  const dotIdx = state.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payload = state.slice(0, dotIdx);
+  const providedSig = state.slice(dotIdx + 1);
+  const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      ts?: unknown;
+      redirectUri?: unknown;
+    };
+    if (
+      typeof parsed.ts === 'number' &&
+      typeof parsed.redirectUri === 'string' &&
+      /^https?:\/\//i.test(parsed.redirectUri)
+    ) {
+      return { createdAt: parsed.ts, redirectUri: parsed.redirectUri };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function pruneExpiredStates(): void {
@@ -161,18 +217,18 @@ function renderPopupCallbackHtml(payload: Record<string, unknown>, messageText: 
 export function createMetaOAuthRouter(): Router {
   const router = Router();
 
-  router.get('/auth/meta/status', (_req: Request, res: Response) => {
+  router.get('/auth/meta/status', (req: Request, res: Response) => {
     res.json({
       metaAppIdConfigured: Boolean(process.env.META_APP_ID?.trim()),
       metaAppSecretConfigured: Boolean(process.env.META_APP_SECRET?.trim()),
       metaLoginConfigIdConfigured: Boolean(process.env.META_LOGIN_CONFIG_ID?.trim()),
       graphApiVersion: getGraphApiVersion(),
-      redirectUri: getMetaRedirectUri(),
+      redirectUri: getMetaRedirectUri(req),
       storedServerTokensCount: encryptedTokensByIgId.size,
     });
   });
 
-  router.get('/auth/meta/url', (_req: Request, res: Response) => {
+  router.get('/auth/meta/url', (req: Request, res: Response) => {
     const appId = process.env.META_APP_ID?.trim();
     const appSecret = process.env.META_APP_SECRET?.trim();
     const loginConfigId = process.env.META_LOGIN_CONFIG_ID?.trim();
@@ -186,8 +242,8 @@ export function createMetaOAuthRouter(): Router {
     }
 
     pruneExpiredStates();
-    const state = crypto.randomBytes(24).toString('hex');
-    const redirectUri = getMetaRedirectUri();
+    const redirectUri = getMetaRedirectUri(req);
+    const state = createSignedOAuthState(redirectUri, appSecret);
     pendingStates.set(state, { createdAt: Date.now(), redirectUri });
 
     const params = new URLSearchParams({
@@ -251,7 +307,10 @@ export function createMetaOAuthRouter(): Router {
       return;
     }
 
-    const storedState = pendingStates.get(state);
+    const appSecretForState = process.env.META_APP_SECRET?.trim() || '';
+    const storedState =
+      pendingStates.get(state) ||
+      (appSecretForState ? verifySignedOAuthState(state, appSecretForState) : null);
     pendingStates.delete(state);
 
     if (!storedState || Date.now() - storedState.createdAt > STATE_TTL_MS) {
