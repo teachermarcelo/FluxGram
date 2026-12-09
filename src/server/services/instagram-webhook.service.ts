@@ -119,7 +119,7 @@ export class InstagramWebhookService {
     }
 
     for (const entry of payload.entry) {
-      // 1. Direct Messages (entry[].messaging[])
+      // 1. Direct Messages, Respostas de Stories e Menções em Stories (entry[].messaging[])
       if (Array.isArray(entry.messaging)) {
         for (const event of entry.messaging) {
           const msg = event.message;
@@ -133,7 +133,23 @@ export class InstagramWebhookService {
             continue;
           }
 
-          if (msg.is_deleted || typeof msg.text !== 'string' || msg.text.trim().length === 0) {
+          if (msg.is_deleted) {
+            ignoredNonTextCount += 1;
+            continue;
+          }
+
+          const storyReplyMeta = msg.reply_to?.story;
+          const storyMentionAttachment = Array.isArray(msg.attachments)
+            ? msg.attachments.find((att) => att.type === 'story_mention')
+            : undefined;
+          const isStoryReply = Boolean(storyReplyMeta);
+          const isStoryMention = Boolean(storyMentionAttachment);
+
+          const rawText = typeof msg.text === 'string' ? msg.text.trim() : '';
+          const effectiveText =
+            rawText || (isStoryMention ? '[menção no story]' : isStoryReply ? '[reação no story]' : '');
+
+          if (!effectiveText) {
             ignoredNonTextCount += 1;
             continue;
           }
@@ -150,7 +166,12 @@ export class InstagramWebhookService {
             instagramAccountId: entry.id,
             senderIgsid: event.sender?.id ?? 'unknown',
             recipientIgsid: event.recipient?.id ?? entry.id,
-            text: msg.text.trim(),
+            text: effectiveText,
+            isStoryReply,
+            isStoryMention,
+            storyId: storyReplyMeta?.id?.trim() || undefined,
+            storyUrl:
+              storyReplyMeta?.url?.trim() || storyMentionAttachment?.payload?.url?.trim() || undefined,
             receivedAt: new Date(
               typeof event.timestamp === 'number' ? event.timestamp : Date.now(),
             ).toISOString(),

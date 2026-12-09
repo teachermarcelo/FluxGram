@@ -48,7 +48,7 @@ export interface SyncedAiAgent {
 export interface AutomationExecutionLog {
   id: string;
   timestamp: string;
-  eventKind: 'comment' | 'dm';
+  eventKind: 'comment' | 'dm' | 'story';
   workflowName: string;
   senderLabel: string;
   incomingText: string;
@@ -262,21 +262,53 @@ class AutomationEngineService {
   }
 
   private findMatchingDmWorkflow(dm: NormalizedIncomingDM): SyncedWorkflow | null {
-    const matchesDm = (wf: SyncedWorkflow) => {
+    const pickByAccountPriority = (candidates: SyncedWorkflow[]): SyncedWorkflow | null => {
+      if (candidates.length === 0) return null;
+      return (
+        candidates.find((wf) =>
+          this.isAccountIdCompatible(wf.igBusinessAccountId, dm.instagramAccountId),
+        ) ?? candidates[0]
+      );
+    };
+
+    // Prioridade 1: Se for resposta ou menção em Story, busca fluxos de gatilho "story_reply" primeiro
+    if (dm.isStoryReply || dm.isStoryMention) {
+      const activeStoryFlows = this.workflows.filter(
+        (wf) =>
+          wf.isActive &&
+          wf.triggerType === 'story_reply' &&
+          matchesKeywords(dm.text, wf.triggerKeywords),
+      );
+
+      if (activeStoryFlows.length > 0) {
+        if (dm.storyId) {
+          const exactStoryMatches = activeStoryFlows.filter(
+            (wf) =>
+              wf.targetPostScope === 'specific' &&
+              Boolean(wf.targetPostId) &&
+              wf.targetPostId === dm.storyId,
+          );
+          const exactWinner = pickByAccountPriority(exactStoryMatches);
+          if (exactWinner) return exactWinner;
+        }
+
+        const anyStoryMatches = activeStoryFlows.filter((wf) => wf.targetPostScope !== 'specific');
+        const anyWinner = pickByAccountPriority(anyStoryMatches);
+        if (anyWinner) return anyWinner;
+
+        return pickByAccountPriority(activeStoryFlows);
+      }
+    }
+
+    // Prioridade 2: Fluxos de DM por palavra-chave ou primeira mensagem
+    const matchingDmFlows = this.workflows.filter((wf) => {
       if (!wf.isActive) return false;
       if (wf.triggerType !== 'dm_keyword' && wf.triggerType !== 'first_message') return false;
       if (wf.triggerType === 'first_message') return true;
       return matchesKeywords(dm.text, wf.triggerKeywords);
-    };
+    });
 
-    const exact = this.workflows.find(
-      (wf) =>
-        matchesDm(wf) &&
-        this.isAccountIdCompatible(wf.igBusinessAccountId, dm.instagramAccountId),
-    );
-    if (exact) return exact;
-
-    return this.workflows.find((wf) => matchesDm(wf)) ?? null;
+    return pickByAccountPriority(matchingDmFlows);
   }
 
   async processIncomingComment(comment: NormalizedIncomingComment): Promise<string> {
@@ -464,7 +496,7 @@ class AutomationEngineService {
         : 'dry_run_no_token';
 
     this.recordExecution({
-      eventKind: 'dm',
+      eventKind: dm.isStoryReply || dm.isStoryMention ? 'story' : 'dm',
       workflowName: workflow.name,
       senderLabel: dm.senderIgsid,
       incomingText: dm.text,

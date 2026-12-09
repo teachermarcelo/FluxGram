@@ -18,6 +18,13 @@ export interface MetaIncomingMessage {
   is_deleted?: boolean;
   is_unsupported?: boolean;
   attachments?: MetaMessageAttachment[];
+  reply_to?: {
+    mid?: string;
+    story?: {
+      url?: string;
+      id?: string;
+    };
+  };
   quick_reply?: {
     payload: string;
   };
@@ -72,6 +79,10 @@ export interface NormalizedIncomingDM {
   senderIgsid: string;
   recipientIgsid: string;
   text: string;
+  isStoryReply?: boolean;
+  isStoryMention?: boolean;
+  storyId?: string;
+  storyUrl?: string;
   receivedAt: string;
   source: 'live_meta' | 'webhook_lab';
 }

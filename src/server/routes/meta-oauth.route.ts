@@ -652,6 +652,88 @@ export function createMetaOAuthRouter(): Router {
     }
   });
 
+  // Lista Stories ativos (últimas 24h) da conta conectada para vincular automações de Stories
+  router.get('/instagram/stories', async (req: Request, res: Response) => {
+    const rawIgId =
+      typeof req.query.igBusinessAccountId === 'string'
+        ? req.query.igBusinessAccountId.trim()
+        : '';
+
+    if (!rawIgId || !/^[a-zA-Z0-9_-]{1,64}$/.test(rawIgId)) {
+      res.status(400).json({ error: 'igBusinessAccountId inválido.' });
+      return;
+    }
+
+    const accessToken = getServerAccessTokenForIg(rawIgId);
+    if (!accessToken) {
+      res.json({
+        source: 'no_token',
+        stories: [],
+        message:
+          'Token OAuth/Meta não configurado neste servidor. Use "Todos os Stories" para responder automaticamente a qualquer Story publicado!',
+      });
+      return;
+    }
+
+    try {
+      const version = getGraphApiVersion();
+      const fields = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp';
+
+      const fetchStoriesFrom = async (baseUrl: string) => {
+        const url = new URL(baseUrl);
+        url.searchParams.set('fields', fields);
+        url.searchParams.set('limit', '20');
+        url.searchParams.set('access_token', accessToken);
+        const resp = await fetch(url.toString());
+        if (!resp.ok) return null;
+        const json = (await resp.json()) as {
+          data?: Array<{
+            id?: string;
+            caption?: string;
+            media_type?: string;
+            media_url?: string;
+            thumbnail_url?: string;
+            permalink?: string;
+            timestamp?: string;
+          }>;
+        };
+        return json.data ?? [];
+      };
+
+      const isIgToken = accessToken.startsWith('IG');
+      let rawStories = isIgToken
+        ? await fetchStoriesFrom(`https://graph.instagram.com/${version}/me/stories`)
+        : await fetchStoriesFrom(`https://graph.facebook.com/${version}/${rawIgId}/stories`);
+
+      if (!rawStories) {
+        rawStories = isIgToken
+          ? await fetchStoriesFrom(`https://graph.facebook.com/${version}/${rawIgId}/stories`)
+          : await fetchStoriesFrom(`https://graph.instagram.com/${version}/me/stories`);
+      }
+
+      if (!rawStories) {
+        res.json({ source: 'meta_live', stories: [] });
+        return;
+      }
+
+      const stories = rawStories
+        .filter((s) => Boolean(s.id))
+        .map((s) => ({
+          id: s.id as string,
+          caption: (s.caption || 'Story ativo (24h)').slice(0, 220),
+          mediaType: s.media_type || 'IMAGE',
+          thumbnailUrl: s.thumbnail_url || s.media_url || '',
+          permalink: s.permalink || '',
+          timestamp: s.timestamp || '',
+        }));
+
+      res.json({ source: 'meta_live', stories });
+    } catch (error) {
+      console.error('Instagram stories fetch error:', error);
+      res.status(500).json({ source: 'error', stories: [] });
+    }
+  });
+
   // Publica uma foto ou Reel diretamente na conta conectada via Meta Graph API (2 etapas: container + publish)
   router.post('/instagram/publish', async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as {

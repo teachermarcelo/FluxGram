@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Check,
+  Flame,
   Gift,
   Image as ImageIcon,
   Link2,
@@ -16,13 +17,17 @@ import type { InstagramAccountRecord } from '../lib/fluxgram-repository.ts';
 import type {
   AiAgentRecord,
   TargetPostScope,
+  TriggerType,
   WorkflowRecord,
   WorkflowStep,
 } from '../lib/stage3-repository.ts';
 import type { InstagramMediaPost } from './InstagramPostsModal.tsx';
 
+export type HookChannel = 'post' | 'story';
+
 interface PostHookWizardModalProps {
   open: boolean;
+  initialChannel?: HookChannel;
   onClose: () => void;
   account: InstagramAccountRecord | null;
   agents: AiAgentRecord[];
@@ -30,6 +35,7 @@ interface PostHookWizardModalProps {
   onCreateHookFlow: (payload: {
     name: string;
     instagramAccountId: string;
+    triggerType: TriggerType;
     triggerKeywords: string[];
     targetPostScope: TargetPostScope;
     targetPostId: string;
@@ -40,7 +46,7 @@ interface PostHookWizardModalProps {
   }) => Promise<void>;
 }
 
-const HOOK_PRESETS = [
+const POST_HOOK_PRESETS = [
   {
     id: 'ebook',
     label: 'E-book / PDF Gratuito',
@@ -73,14 +79,46 @@ const HOOK_PRESETS = [
   },
 ];
 
+const STORY_HOOK_PRESETS = [
+  {
+    id: 'story_keyword',
+    label: 'Story com Palavra-chave',
+    name: 'Gancho Story — Material Gratuito',
+    keywords: 'quero, link, aula, ebook',
+    dmText: 'Vi sua resposta no meu Story! Aqui está o link que você pediu 👇',
+    buttonLabel: 'Acessar Material',
+    crmTag: 'Lead Story',
+  },
+  {
+    id: 'story_any',
+    label: 'Qualquer Resposta / Reação',
+    name: 'Story — Responder Qualquer Interação',
+    keywords: '',
+    dmText: 'Obrigado por interagir no meu Story! Preparei este material especial pra você 👇',
+    buttonLabel: 'Ver Material',
+    crmTag: 'Engajou Story',
+  },
+  {
+    id: 'story_mention',
+    label: 'Menção no Story (@)',
+    name: 'Story — Agradecimento por Menção',
+    keywords: '',
+    dmText: 'Muito obrigado por me marcar no seu Story! Como presente, deixei este link liberado pra você 👇',
+    buttonLabel: 'Abrir Presente',
+    crmTag: 'Mencionou Story',
+  },
+];
+
 export function PostHookWizardModal({
   open,
+  initialChannel = 'post',
   onClose,
   account,
   agents,
   existingWorkflows,
   onCreateHookFlow,
 }: PostHookWizardModalProps) {
+  const [channel, setChannel] = useState<HookChannel>(initialChannel);
   const [name, setName] = useState('Material Gratuito — Novo Post');
   const [keywordsText, setKeywordsText] = useState('quero, material, link');
   const [commentReply, setCommentReply] = useState(
@@ -104,31 +142,59 @@ export function PostHookWizardModal({
   const [loadingPosts, setLoadingPosts] = useState(false);
   const [postsLoaded, setPostsLoaded] = useState(false);
 
+  const [stories, setStories] = useState<InstagramMediaPost[]>([]);
+  const [loadingStories, setLoadingStories] = useState(false);
+  const [storiesLoaded, setStoriesLoaded] = useState(false);
+
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const hookedPostIds = new Set(
+  const hookedTargetIds = new Set(
     existingWorkflows
       .filter((w) => w.isActive && w.targetPostScope === 'specific' && w.targetPostId)
       .map((w) => w.targetPostId),
   );
 
-  useEffect(() => {
-    if (!open) return;
+  function switchChannel(next: HookChannel) {
+    setChannel(next);
     setErrorText(null);
     setSelectedPostId('');
     setSelectedPostCaption('');
     setSelectedPostPermalink('');
     setManualPostUrl('');
-    setPostScope('specific');
-  }, [open]);
+    if (next === 'story') {
+      const preset = STORY_HOOK_PRESETS[0];
+      setName(preset.name);
+      setKeywordsText(preset.keywords);
+      setDmText(preset.dmText);
+      setButtonLabel(preset.buttonLabel);
+      setCrmTag(preset.crmTag);
+      setPostScope('any');
+    } else {
+      const preset = POST_HOOK_PRESETS[0];
+      setName(preset.name);
+      setKeywordsText(preset.keywords);
+      setCommentReply(preset.commentReply);
+      setDmText(preset.dmText);
+      setButtonLabel(preset.buttonLabel);
+      setCrmTag(preset.crmTag);
+      setPostScope('specific');
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    switchChannel(initialChannel);
+  }, [open, initialChannel]);
 
   useEffect(() => {
     if (!open || !account) return;
-    if (!postsLoaded || posts.length === 0) {
+    if (channel === 'post' && (!postsLoaded || posts.length === 0)) {
       void loadPosts(account.igBusinessAccountId);
+    } else if (channel === 'story' && (!storiesLoaded || stories.length === 0)) {
+      void loadStories(account.igBusinessAccountId);
     }
-  }, [open, account]);
+  }, [open, account, channel]);
 
   useEffect(() => {
     if (!open) return;
@@ -162,7 +228,30 @@ export function PostHookWizardModal({
     }
   }
 
-  function applyPreset(preset: (typeof HOOK_PRESETS)[number]) {
+  async function loadStories(igBusinessAccountId: string) {
+    setLoadingStories(true);
+    try {
+      const resp = await fetch(
+        `/api/instagram/stories?igBusinessAccountId=${encodeURIComponent(igBusinessAccountId)}`,
+      );
+      const data = (await resp.json()) as {
+        source?: string;
+        stories?: InstagramMediaPost[];
+      };
+      if (data.source === 'meta_live' && Array.isArray(data.stories)) {
+        setStories(data.stories);
+      } else {
+        setStories([]);
+      }
+      setStoriesLoaded(true);
+    } catch {
+      setStories([]);
+    } finally {
+      setLoadingStories(false);
+    }
+  }
+
+  function applyPostPreset(preset: (typeof POST_HOOK_PRESETS)[number]) {
     setName(preset.name);
     setKeywordsText(preset.keywords);
     setCommentReply(preset.commentReply);
@@ -171,8 +260,18 @@ export function PostHookWizardModal({
     setCrmTag(preset.crmTag);
   }
 
+  function applyStoryPreset(preset: (typeof STORY_HOOK_PRESETS)[number]) {
+    setName(preset.name);
+    setKeywordsText(preset.keywords);
+    setDmText(preset.dmText);
+    setButtonLabel(preset.buttonLabel);
+    setCrmTag(preset.crmTag);
+  }
+
   function resetForAnotherHook() {
-    setName('Material Gratuito — Próximo Post');
+    setName(
+      channel === 'story' ? 'Gancho Story — Próxima Campanha' : 'Material Gratuito — Próximo Post',
+    );
     setSelectedPostId('');
     setSelectedPostCaption('');
     setSelectedPostPermalink('');
@@ -189,8 +288,8 @@ export function PostHookWizardModal({
       .map((k) => k.trim())
       .filter(Boolean);
 
-    if (parsedKeywords.length === 0) {
-      setErrorText('Informe pelo menos 1 palavra-chave para o gatilho (ex.: ebook, quero).');
+    if (channel === 'post' && parsedKeywords.length === 0) {
+      setErrorText('Informe pelo menos 1 palavra-chave para comentários (ex.: ebook, quero).');
       return;
     }
 
@@ -208,7 +307,8 @@ export function PostHookWizardModal({
     if (postScope === 'specific' && !finalPostId) {
       if (manualPostUrl.trim()) {
         finalPostId = `url_${Date.now()}`;
-        finalPostCaption = name.trim() || 'Post vinculado por link';
+        finalPostCaption =
+          name.trim() || (channel === 'story' ? 'Story vinculado' : 'Post vinculado por link');
         finalPostPermalink = manualPostUrl.trim();
       } else {
         finalScope = 'any';
@@ -216,8 +316,10 @@ export function PostHookWizardModal({
     }
 
     const now = Date.now();
-    const steps: WorkflowStep[] = [
-      {
+    const steps: WorkflowStep[] = [];
+
+    if (channel === 'post') {
+      steps.push({
         id: `step_${now}_1`,
         type: 'reply_comment',
         label: 'Responder no Comentário',
@@ -226,13 +328,20 @@ export function PostHookWizardModal({
         buttonUrl: '',
         crmTag: '',
         aiAgentId: '',
-      },
+      });
+    }
+
+    steps.push(
       {
         id: `step_${now}_2`,
         type: 'send_button_link',
-        label: 'Entregar Material no DM',
-        content: dmText.trim() || 'Aqui está o material gratuito que você pediu 👇',
-        buttonLabel: buttonLabel.trim() || 'Baixar Material',
+        label: channel === 'story' ? 'Responder Story no DM com Link' : 'Entregar Material no DM',
+        content:
+          dmText.trim() ||
+          (channel === 'story'
+            ? 'Vi sua resposta no meu Story! Aqui está o link 👇'
+            : 'Aqui está o material gratuito que você pediu 👇'),
+        buttonLabel: buttonLabel.trim() || 'Acessar Material',
         buttonUrl: trimmedUrl,
         crmTag: '',
         aiAgentId: '',
@@ -244,10 +353,10 @@ export function PostHookWizardModal({
         content: '',
         buttonLabel: '',
         buttonUrl: '',
-        crmTag: crmTag.trim() || 'Material Gratuito',
+        crmTag: crmTag.trim() || (channel === 'story' ? 'Lead Story' : 'Material Gratuito'),
         aiAgentId: '',
       },
-    ];
+    );
 
     if (includeAiFollowup) {
       steps.push({
@@ -265,8 +374,11 @@ export function PostHookWizardModal({
     setSubmitting(true);
     try {
       await onCreateHookFlow({
-        name: name.trim() || 'Gancho de Material Gratuito',
+        name:
+          name.trim() ||
+          (channel === 'story' ? 'Gancho de Story' : 'Gancho de Material Gratuito'),
         instagramAccountId: account?.id ?? '',
+        triggerType: channel === 'story' ? 'story_reply' : 'comment_keyword',
         triggerKeywords: parsedKeywords,
         targetPostScope: finalScope,
         targetPostId: finalScope === 'specific' ? finalPostId : '',
@@ -282,7 +394,7 @@ export function PostHookWizardModal({
         onClose();
       }
     } catch {
-      setErrorText('Não foi possível criar o novo gancho agora. Tente novamente.');
+      setErrorText('Não foi possível criar a automação agora. Tente novamente.');
     } finally {
       setSubmitting(false);
     }
@@ -290,11 +402,15 @@ export function PostHookWizardModal({
 
   if (!open) return null;
 
+  const isStory = channel === 'story';
+  const activeMediaList = isStory ? stories : posts;
+  const isLoadingMedia = isStory ? loadingStories : loadingPosts;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Criar novo gancho de material gratuito para post"
+      aria-label="Criar novo gancho para Post ou Story"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-3 sm:p-5"
       onClick={onClose}
     >
@@ -302,29 +418,69 @@ export function PostHookWizardModal({
         className="w-full max-w-3xl max-h-[92vh] bg-white border border-violet-200 rounded-3xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Cabeçalho */}
-        <div className="px-6 py-4 border-b border-violet-100 bg-gradient-to-r from-[#5B35F5]/8 via-[#7C3AED]/8 to-[#EC4899]/8 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#5B35F5] via-[#7C3AED] to-[#EC4899] text-white inline-flex items-center justify-center shrink-0 shadow-xs">
-              <Gift className="w-5 h-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-base font-bold text-slate-900 truncate">
-                Novo Gancho de Material Gratuito (Post Ilimitado)
-              </h2>
-              <p className="text-xs text-slate-500 truncate">
-                Crie quantos fluxos quiser — cada post entrega seu próprio link, resposta e tag no CRM.
-              </p>
+        {/* Cabeçalho + Seletor Post vs Story */}
+        <div className="px-6 py-4 border-b border-violet-100 bg-gradient-to-r from-[#5B35F5]/8 via-[#7C3AED]/8 to-[#EC4899]/8 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <span
+                className={`w-10 h-10 rounded-xl text-white inline-flex items-center justify-center shrink-0 shadow-xs ${
+                  isStory
+                    ? 'bg-gradient-to-tr from-amber-500 via-pink-500 to-fuchsia-600'
+                    : 'bg-gradient-to-tr from-[#5B35F5] via-[#7C3AED] to-[#EC4899]'
+                }`}
+              >
+                {isStory ? <Flame className="w-5 h-5" /> : <Gift className="w-5 h-5" />}
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-900 truncate">
+                  {isStory
+                    ? 'Nova Automação de Stories (Respostas e Menções)'
+                    : 'Novo Gancho de Material Gratuito (Post Ilimitado)'}
+                </h2>
+                <p className="text-xs text-slate-500 truncate">
+                  {isStory
+                    ? 'Dispara no Direct quando alguém responde, reage ou menciona você nos Stories.'
+                    : 'Crie quantos fluxos quiser — cada post entrega seu próprio link, resposta e tag.'}
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar assistente"
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-violet-50 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar assistente"
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-violet-50 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          {/* Troca rápida entre Post/Reel e Stories */}
+          <div className="grid grid-cols-2 gap-2 p-1 bg-white/90 border border-violet-100 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => switchChannel('post')}
+              className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                !isStory
+                  ? 'bg-gradient-to-r from-[#5B35F5] to-[#7C3AED] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-violet-900'
+              }`}
+            >
+              <Gift className="w-3.5 h-3.5" />
+              <span>Post / Reel (Comentário)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchChannel('story')}
+              className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                isStory
+                  ? 'bg-gradient-to-r from-amber-500 via-pink-500 to-fuchsia-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-pink-700'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Stories (Resposta / Menção)</span>
+            </button>
+          </div>
         </div>
 
         {/* Corpo */}
@@ -332,18 +488,26 @@ export function PostHookWizardModal({
           onSubmit={(e) => void handleSubmit(e, false)}
           className="flex-1 overflow-y-auto p-6 space-y-5"
         >
-          {/* Atalhos rápidos de gancho */}
+          {/* Modelos rápidos */}
           <div className="space-y-1.5">
             <div className="text-[11px] font-bold uppercase tracking-wider text-violet-700">
-              Modelos rápidos de gancho
+              {isStory ? 'Modelos rápidos para Stories' : 'Modelos rápidos de gancho'}
             </div>
             <div className="flex flex-wrap gap-2">
-              {HOOK_PRESETS.map((preset) => (
+              {(isStory ? STORY_HOOK_PRESETS : POST_HOOK_PRESETS).map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
-                  onClick={() => applyPreset(preset)}
-                  className="px-3 py-1.5 text-xs font-semibold text-violet-800 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded-xl transition-colors"
+                  onClick={() =>
+                    isStory
+                      ? applyStoryPreset(preset as (typeof STORY_HOOK_PRESETS)[number])
+                      : applyPostPreset(preset as (typeof POST_HOOK_PRESETS)[number])
+                  }
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors ${
+                    isStory
+                      ? 'text-pink-800 bg-pink-50 hover:bg-pink-100 border-pink-200'
+                      : 'text-violet-800 bg-violet-50 hover:bg-violet-100 border-violet-200'
+                  }`}
                 >
                   {preset.label}
                 </button>
@@ -357,7 +521,7 @@ export function PostHookWizardModal({
             </div>
           )}
 
-          {/* Passo 1: Nome & Palavra-chave */}
+          {/* Nome & Palavras-chave */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
@@ -369,34 +533,67 @@ export function PostHookWizardModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 maxLength={120}
-                placeholder="Ex.: E-book 100 Frases de Viagem"
+                placeholder={
+                  isStory ? 'Ex.: Gancho Story — Aula Gratuita' : 'Ex.: E-book 100 Frases de Viagem'
+                }
                 className="w-full px-3.5 py-2.5 text-xs text-slate-900 bg-slate-50 border border-violet-100 rounded-xl focus:bg-white focus:border-violet-500 focus:outline-none"
               />
             </div>
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                2. Palavras-chave no Comentário (separadas por vírgula)
+                {isStory
+                  ? '2. Palavras-chave no Story (opcional — vazio = qualquer resposta)'
+                  : '2. Palavras-chave no Comentário (separadas por vírgula)'}
               </label>
               <input
                 type="text"
-                required
+                required={!isStory}
                 value={keywordsText}
                 onChange={(e) => setKeywordsText(e.target.value)}
-                placeholder="Ex.: viagem, ebook, quero"
+                placeholder={
+                  isStory
+                    ? 'Ex.: quero, link (ou deixe vazio para qualquer resposta/menção)'
+                    : 'Ex.: viagem, ebook, quero'
+                }
                 className="w-full px-3.5 py-2.5 text-xs text-slate-900 bg-slate-50 border border-violet-100 rounded-xl focus:bg-white focus:border-violet-500 focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Passo 2: Escolher Postagem */}
+          {/* Seletor de Post ou Story */}
           <div className="p-4 rounded-2xl bg-violet-50/45 border border-violet-100 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                <ImageIcon className="w-4 h-4 text-pink-500" />
-                <span>3. Em qual post ou Reel este gancho vai disparar?</span>
+                {isStory ? (
+                  <Flame className="w-4 h-4 text-pink-500" />
+                ) : (
+                  <ImageIcon className="w-4 h-4 text-pink-500" />
+                )}
+                <span>
+                  {isStory
+                    ? '3. Em quais Stories esta automação vai disparar?'
+                    : '3. Em qual post ou Reel este gancho vai disparar?'}
+                </span>
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPostScope('any');
+                    setSelectedPostId('');
+                    setSelectedPostCaption('');
+                    setSelectedPostPermalink('');
+                    setManualPostUrl('');
+                  }}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+                    postScope === 'any'
+                      ? 'bg-violet-700 text-white border-violet-700'
+                      : 'bg-white text-slate-600 border-violet-200 hover:bg-violet-50'
+                  }`}
+                >
+                  {isStory ? 'Todos os Stories (recomendado)' : 'Qualquer post'}
+                </button>
                 <button
                   type="button"
                   onClick={() => setPostScope('specific')}
@@ -406,65 +603,65 @@ export function PostHookWizardModal({
                       : 'bg-white text-slate-600 border-violet-200 hover:bg-violet-50'
                   }`}
                 >
-                  Post específico (recomendado)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPostScope('any');
-                    setSelectedPostId('');
-                    setSelectedPostCaption('');
-                    setSelectedPostPermalink('');
-                  }}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
-                    postScope === 'any'
-                      ? 'bg-violet-700 text-white border-violet-700'
-                      : 'bg-white text-slate-600 border-violet-200 hover:bg-violet-50'
-                  }`}
-                >
-                  Qualquer post
+                  {isStory ? 'Story ativo específico (24h)' : 'Post específico (recomendado)'}
                 </button>
               </div>
             </div>
+
+            {isStory && postScope === 'any' && (
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Como Stories expiram em 24 horas, deixar em <strong>Todos os Stories</strong> é a
+                melhor estratégia: qualquer Story que você publicar com chamada para ação (&ldquo;responda
+                QUERO aqui&rdquo;) ou menção de seguidores já dispara automaticamente!
+              </p>
+            )}
 
             {postScope === 'specific' && (
               <div className="space-y-3">
                 {account && (
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span>
-                      Selecione um post recente de <strong className="text-violet-800">@{account.username}</strong> ou cole o link abaixo:
+                      {isStory ? 'Stories ativos (24h) de ' : 'Selecione um post recente de '}
+                      <strong className="text-violet-800">@{account.username}</strong>:
                     </span>
                     <button
                       type="button"
-                      onClick={() => void loadPosts(account.igBusinessAccountId)}
-                      disabled={loadingPosts}
+                      onClick={() =>
+                        void (isStory
+                          ? loadStories(account.igBusinessAccountId)
+                          : loadPosts(account.igBusinessAccountId))
+                      }
+                      disabled={isLoadingMedia}
                       className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:text-violet-900"
                     >
-                      <RefreshCw className={`w-3 h-3 ${loadingPosts ? 'animate-spin' : ''}`} />
-                      <span>Atualizar posts</span>
+                      <RefreshCw className={`w-3 h-3 ${isLoadingMedia ? 'animate-spin' : ''}`} />
+                      <span>{isStory ? 'Atualizar Stories' : 'Atualizar posts'}</span>
                     </button>
                   </div>
                 )}
 
-                {loadingPosts ? (
+                {isLoadingMedia ? (
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                     {[1, 2, 3, 4].map((n) => (
-                      <div key={n} className="h-24 rounded-xl bg-white/80 animate-pulse border border-violet-100" />
+                      <div
+                        key={n}
+                        className="h-24 rounded-xl bg-white/80 animate-pulse border border-violet-100"
+                      />
                     ))}
                   </div>
-                ) : posts.length > 0 ? (
+                ) : activeMediaList.length > 0 ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-48 overflow-y-auto pr-1">
-                    {posts.map((post) => {
-                      const isPicked = selectedPostId === post.id;
-                      const alreadyHasHook = hookedPostIds.has(post.id);
+                    {activeMediaList.map((item) => {
+                      const isPicked = selectedPostId === item.id;
+                      const alreadyHasHook = hookedTargetIds.has(item.id);
                       return (
                         <button
-                          key={post.id}
+                          key={item.id}
                           type="button"
                           onClick={() => {
-                            setSelectedPostId(post.id);
-                            setSelectedPostCaption(post.caption);
-                            setSelectedPostPermalink(post.permalink);
+                            setSelectedPostId(item.id);
+                            setSelectedPostCaption(item.caption);
+                            setSelectedPostPermalink(item.permalink);
                             setManualPostUrl('');
                           }}
                           className={`group relative text-left rounded-xl overflow-hidden border-2 transition-all bg-white ${
@@ -474,15 +671,15 @@ export function PostHookWizardModal({
                           }`}
                         >
                           <div className="h-20 bg-slate-100 relative overflow-hidden">
-                            {post.thumbnailUrl ? (
+                            {item.thumbnailUrl ? (
                               <img
-                                src={post.thumbnailUrl}
-                                alt={post.caption}
+                                src={item.thumbnailUrl}
+                                alt={item.caption}
                                 className="w-full h-full object-cover"
                               />
                             ) : (
                               <div className="w-full h-full flex items-center justify-center text-slate-400">
-                                {post.mediaType === 'VIDEO' || post.mediaType === 'REELS' ? (
+                                {item.mediaType === 'VIDEO' || item.mediaType === 'REELS' ? (
                                   <Video className="w-5 h-5" />
                                 ) : (
                                   <ImageIcon className="w-5 h-5" />
@@ -501,7 +698,7 @@ export function PostHookWizardModal({
                             )}
                           </div>
                           <div className="p-1.5 text-[10px] font-medium text-slate-700 line-clamp-2 leading-snug">
-                            {post.caption}
+                            {item.caption}
                           </div>
                         </button>
                       );
@@ -509,40 +706,44 @@ export function PostHookWizardModal({
                   </div>
                 ) : (
                   <p className="text-[11px] text-slate-500">
-                    Galeria ao vivo não disponível nesta sessão — cole o link do post/Reel abaixo (ou escolha &ldquo;Qualquer post&rdquo; com uma palavra-chave exclusiva para esse material!).
+                    {isStory
+                      ? 'Nenhum Story ativo encontrado agora (ou token ainda não salvo no servidor). Recomendamos selecionar "Todos os Stories" acima!'
+                      : 'Galeria ao vivo não disponível nesta sessão — cole o link do post/Reel abaixo (ou escolha "Qualquer post" com uma palavra-chave exclusiva!).'}
                   </p>
                 )}
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Ou cole o link do Post / Reel (opcional)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <Link2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <input
-                      type="url"
-                      value={manualPostUrl}
-                      onChange={(e) => {
-                        setManualPostUrl(e.target.value);
-                        if (e.target.value.trim()) {
-                          setSelectedPostId('');
-                        }
-                      }}
-                      placeholder="https://www.instagram.com/reel/..."
-                      className="w-full px-3 py-2 text-xs text-slate-900 bg-white border border-violet-200 rounded-xl focus:border-violet-500 focus:outline-none"
-                    />
+                {!isStory && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Ou cole o link do Post / Reel (opcional)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <Link2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <input
+                        type="url"
+                        value={manualPostUrl}
+                        onChange={(e) => {
+                          setManualPostUrl(e.target.value);
+                          if (e.target.value.trim()) {
+                            setSelectedPostId('');
+                          }
+                        }}
+                        placeholder="https://www.instagram.com/reel/..."
+                        className="w-full px-3 py-2 text-xs text-slate-900 bg-white border border-violet-200 rounded-xl focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* Passo 3: Entrega do Material (DM + Link + Resposta Pública + Tag) */}
+          {/* Entrega do Material */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
                 <Send className="w-3.5 h-3.5 text-blue-600" />
-                <span>4. Link do Material Gratuito (PDF, Drive, Página, Aula)</span>
+                <span>4. Link do Material / Oferta (PDF, Drive, Página, Aula)</span>
               </label>
               <input
                 type="url"
@@ -578,25 +779,27 @@ export function PostHookWizardModal({
                 value={crmTag}
                 onChange={(e) => setCrmTag(e.target.value)}
                 maxLength={40}
-                placeholder="Ex.: Lead E-book Viagem"
+                placeholder={isStory ? 'Ex.: Lead Story' : 'Ex.: Lead E-book Viagem'}
                 className="w-full px-3.5 py-2.5 text-xs text-slate-900 bg-slate-50 border border-violet-100 rounded-xl focus:bg-white focus:border-violet-500 focus:outline-none"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
-                <MessageCircle className="w-3.5 h-3.5 text-amber-600" />
-                <span>Resposta Pública no Comentário</span>
-              </label>
-              <textarea
-                rows={2}
-                value={commentReply}
-                onChange={(e) => setCommentReply(e.target.value)}
-                className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-violet-100 rounded-xl focus:bg-white focus:border-violet-500 focus:outline-none"
-              />
-            </div>
+            {!isStory && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
+                  <MessageCircle className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Resposta Pública no Comentário</span>
+                </label>
+                <textarea
+                  rows={2}
+                  value={commentReply}
+                  onChange={(e) => setCommentReply(e.target.value)}
+                  className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-violet-100 rounded-xl focus:bg-white focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+            )}
 
-            <div>
+            <div className={isStory ? 'sm:col-span-2' : ''}>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 Mensagem da DM que acompanha o Botão
               </label>
@@ -639,16 +842,26 @@ export function PostHookWizardModal({
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-violet-800 bg-violet-50 border border-violet-200 rounded-xl hover:bg-violet-100 disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Salvar e Criar Outro Post</span>
+                <span>{isStory ? 'Salvar e Criar Outro Story' : 'Salvar e Criar Outro Post'}</span>
               </button>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-white bg-gradient-to-r from-[#5B35F5] via-[#7C3AED] to-[#EC4899] rounded-xl shadow-sm hover:opacity-95 disabled:opacity-50"
+                className={`inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 disabled:opacity-50 ${
+                  isStory
+                    ? 'bg-gradient-to-r from-amber-500 via-pink-500 to-fuchsia-600'
+                    : 'bg-gradient-to-r from-[#5B35F5] via-[#7C3AED] to-[#EC4899]'
+                }`}
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>{submitting ? 'Criando...' : 'Criar e Ativar Gancho'}</span>
+                <span>
+                  {submitting
+                    ? 'Criando...'
+                    : isStory
+                      ? 'Criar e Ativar Automação de Story'
+                      : 'Criar e Ativar Gancho'}
+                </span>
               </button>
             </div>
           </div>
