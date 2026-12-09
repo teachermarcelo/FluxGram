@@ -143,8 +143,9 @@ export function InstagramPostsModal({
     e.preventDefault();
     const trimmed = manualUrl.trim();
     if (!trimmed) return;
+    const isSameUrl = trimmed === selectedPostPermalink && selectedPostId;
     onSelectSpecificPost({
-      id: selectedPostId || `url_${Date.now()}`,
+      id: isSameUrl ? selectedPostId : `url_${Date.now()}`,
       caption: manualLabel.trim() || 'Post / Reel vinculado por link',
       permalink: trimmed,
     });

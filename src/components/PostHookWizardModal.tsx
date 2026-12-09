@@ -116,10 +116,19 @@ export function PostHookWizardModal({
   useEffect(() => {
     if (!open) return;
     setErrorText(null);
-    if (account && !postsLoaded) {
+    setSelectedPostId('');
+    setSelectedPostCaption('');
+    setSelectedPostPermalink('');
+    setManualPostUrl('');
+    setPostScope('specific');
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !account) return;
+    if (!postsLoaded || posts.length === 0) {
       void loadPosts(account.igBusinessAccountId);
     }
-  }, [open, account, postsLoaded]);
+  }, [open, account]);
 
   useEffect(() => {
     if (!open) return;
@@ -456,6 +465,7 @@ export function PostHookWizardModal({
                             setSelectedPostId(post.id);
                             setSelectedPostCaption(post.caption);
                             setSelectedPostPermalink(post.permalink);
+                            setManualPostUrl('');
                           }}
                           className={`group relative text-left rounded-xl overflow-hidden border-2 transition-all bg-white ${
                             isPicked

@@ -250,6 +250,7 @@ export function FlowBuilderView({
   onNavigateToConnect,
 }: FlowBuilderViewProps) {
   const inspectorRef = useRef<HTMLElement | null>(null);
+  const pendingCreatedIdRef = useRef<string | null>(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const [isNewDraft, setIsNewDraft] = useState(false);
   const [templateKey, setTemplateKey] = useState<'comment_link' | 'dm_ai' | 'welcome_dm'>(
@@ -333,9 +334,25 @@ export function FlowBuilderView({
       setSelectedWorkflowId(null);
       return;
     }
-    const current = workflows.find((w) => w.id === selectedWorkflowId) ?? workflows[0];
-    if (current && current.id !== selectedWorkflowId) {
-      loadWorkflow(current);
+
+    // Se acabamos de criar/duplicar um fluxo, aguarda o Firestore entregá-lo sem voltar para workflows[0]
+    if (pendingCreatedIdRef.current) {
+      const created = workflows.find((w) => w.id === pendingCreatedIdRef.current);
+      if (created) {
+        pendingCreatedIdRef.current = null;
+        loadWorkflow(created);
+      }
+      return;
+    }
+
+    if (!selectedWorkflowId) {
+      loadWorkflow(workflows[0]);
+      return;
+    }
+
+    const exists = workflows.some((w) => w.id === selectedWorkflowId);
+    if (!exists) {
+      loadWorkflow(workflows[0]);
     }
   }, [workflows, selectedWorkflowId, isNewDraft]);
 
@@ -424,6 +441,30 @@ export function FlowBuilderView({
     setTargetPostId('');
     setTargetPostCaption('');
     setTargetPostPermalink('');
+    if (selectedWorkflowId && !isNewDraft) {
+      const parsedKeywords = keywordsText
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+      void saveWorkflow(ownerId, {
+        id: selectedWorkflowId,
+        instagramAccountId,
+        name: flowName,
+        triggerType,
+        triggerKeywords: parsedKeywords,
+        targetPostScope: 'any',
+        targetPostId: '',
+        targetPostCaption: '',
+        targetPostPermalink: '',
+        steps,
+        isActive: flowActive,
+      }).then(() => {
+        setNotice({
+          kind: 'success',
+          text: 'Fluxo atualizado para disparar em qualquer post da conta.',
+        });
+      });
+    }
   }
 
   function handleSelectSpecificPost(post: { id: string; caption: string; permalink: string }) {
@@ -433,10 +474,43 @@ export function FlowBuilderView({
     setTargetPostId(post.id);
     setTargetPostCaption(post.caption);
     setTargetPostPermalink(post.permalink);
-    setNotice({
-      kind: 'success',
-      text: `Postagem vinculada ao gatilho: "${post.caption.slice(0, 60)}"`,
-    });
+
+    if (selectedWorkflowId && !isNewDraft) {
+      const parsedKeywords = keywordsText
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+      void saveWorkflow(ownerId, {
+        id: selectedWorkflowId,
+        instagramAccountId,
+        name: flowName,
+        triggerType: 'comment_keyword',
+        triggerKeywords: parsedKeywords,
+        targetPostScope: 'specific',
+        targetPostId: post.id,
+        targetPostCaption: post.caption,
+        targetPostPermalink: post.permalink,
+        steps,
+        isActive: flowActive,
+      })
+        .then(() => {
+          setNotice({
+            kind: 'success',
+            text: `Nova postagem vinculada e salva neste fluxo: "${post.caption.slice(0, 60)}"`,
+          });
+        })
+        .catch(() => {
+          setNotice({
+            kind: 'error',
+            text: 'Post selecionado no editor, mas falhou ao salvar automaticamente. Clique em Salvar Alterações.',
+          });
+        });
+    } else {
+      setNotice({
+        kind: 'success',
+        text: `Postagem vinculada ao gatilho: "${post.caption.slice(0, 60)}". Clique em Salvar Alterações para publicar o novo fluxo.`,
+      });
+    }
   }
 
   function handleAddStep(type: StepActionType) {
@@ -502,6 +576,7 @@ export function FlowBuilderView({
         .map((k) => k.trim())
         .filter(Boolean);
 
+      const creatingNew = isNewDraft || !selectedWorkflowId;
       const savedId = await saveWorkflow(ownerId, {
         id: isNewDraft ? undefined : selectedWorkflowId ?? undefined,
         instagramAccountId,
@@ -516,6 +591,9 @@ export function FlowBuilderView({
         isActive: flowActive,
       });
 
+      if (creatingNew) {
+        pendingCreatedIdRef.current = savedId;
+      }
       setSelectedWorkflowId(savedId);
       setIsNewDraft(false);
       setNotice({
@@ -556,13 +634,14 @@ export function FlowBuilderView({
     setSaving(true);
     setNotice(null);
     try {
+      const clonedName = `${wf.name} (Novo Post)`.slice(0, 120);
       const clonedSteps: WorkflowStep[] = wf.steps.map((s, idx) => ({
         ...s,
         id: `step_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
       }));
       const clonedId = await saveWorkflow(ownerId, {
         instagramAccountId: wf.instagramAccountId,
-        name: `${wf.name} (Novo Post)`.slice(0, 120),
+        name: clonedName,
         triggerType: wf.triggerType,
         triggerKeywords: wf.triggerKeywords,
         targetPostScope: 'any',
@@ -572,11 +651,27 @@ export function FlowBuilderView({
         steps: clonedSteps,
         isActive: true,
       });
+
+      pendingCreatedIdRef.current = clonedId;
       setSelectedWorkflowId(clonedId);
       setIsNewDraft(false);
+      setFlowName(clonedName);
+      setInstagramAccountId(wf.instagramAccountId);
+      setTriggerType(wf.triggerType);
+      setSimEventType(wf.triggerType);
+      setKeywordsText(wf.triggerKeywords.join(', '));
+      setTargetPostScope('any');
+      setTargetPostId('');
+      setTargetPostCaption('');
+      setTargetPostPermalink('');
+      setSteps(clonedSteps);
+      setFlowActive(true);
+      setSelectedNodeId('trigger');
+      setInspectorTab('properties');
+
       setNotice({
         kind: 'success',
-        text: 'Fluxo duplicado! Agora escolha o novo post ou altere o link do material e clique em Salvar.',
+        text: 'Fluxo duplicado sem vínculo de post! Escolha agora o novo post em "Ver / Criar Postagem".',
       });
     } catch {
       setNotice({ kind: 'error', text: 'Não foi possível duplicar o fluxo.' });
@@ -608,11 +703,27 @@ export function FlowBuilderView({
       steps: payload.steps,
       isActive: payload.isActive,
     });
+
+    pendingCreatedIdRef.current = savedId;
     setSelectedWorkflowId(savedId);
     setIsNewDraft(false);
+    setFlowName(payload.name);
+    setInstagramAccountId(payload.instagramAccountId);
+    setTriggerType('comment_keyword');
+    setSimEventType('comment_keyword');
+    setKeywordsText(payload.triggerKeywords.join(', '));
+    setTargetPostScope(payload.targetPostScope);
+    setTargetPostId(payload.targetPostId);
+    setTargetPostCaption(payload.targetPostCaption);
+    setTargetPostPermalink(payload.targetPostPermalink);
+    setSteps(payload.steps);
+    setFlowActive(payload.isActive);
+    setSelectedNodeId('trigger');
+    setInspectorTab('properties');
+
     setNotice({
       kind: 'success',
-      text: `Gancho "${payload.name}" criado e ativado! Você pode criar quantos posts quiser.`,
+      text: `Gancho "${payload.name}" criado e ativado para o post escolhido!`,
     });
   }
 
