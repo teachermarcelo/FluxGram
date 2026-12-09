@@ -165,8 +165,8 @@ class AutomationEngineService {
   private readonly executions: AutomationExecutionLog[] = [];
 
   syncState(workflows: SyncedWorkflow[], agents: SyncedAiAgent[]): void {
-    this.workflows = workflows.slice(0, 30);
-    this.agents = agents.slice(0, 25);
+    this.workflows = workflows.slice(0, 500);
+    this.agents = agents.slice(0, 50);
     this.lastSyncedAt = new Date().toISOString();
   }
 
@@ -215,30 +215,50 @@ class AutomationEngineService {
   }
 
   private findMatchingCommentWorkflow(comment: NormalizedIncomingComment): SyncedWorkflow | null {
-    const matchesPostAndKeyword = (wf: SyncedWorkflow) => {
-      if (!wf.isActive || wf.triggerType !== 'comment_keyword') return false;
-      if (
-        wf.targetPostScope === 'specific' &&
-        wf.targetPostId &&
-        !wf.targetPostId.startsWith('url_') &&
-        !wf.targetPostId.startsWith('draft_') &&
-        comment.mediaId &&
-        wf.targetPostId !== comment.mediaId
-      ) {
-        return false;
-      }
-      return matchesKeywords(comment.text, wf.triggerKeywords);
+    const activeCommentFlows = this.workflows.filter(
+      (wf) =>
+        wf.isActive &&
+        wf.triggerType === 'comment_keyword' &&
+        matchesKeywords(comment.text, wf.triggerKeywords),
+    );
+
+    if (activeCommentFlows.length === 0) return null;
+
+    const pickByAccountPriority = (candidates: SyncedWorkflow[]): SyncedWorkflow | null => {
+      if (candidates.length === 0) return null;
+      return (
+        candidates.find((wf) =>
+          this.isAccountIdCompatible(wf.igBusinessAccountId, comment.instagramAccountId),
+        ) ?? candidates[0]
+      );
     };
 
-    const exact = this.workflows.find(
-      (wf) =>
-        matchesPostAndKeyword(wf) &&
-        this.isAccountIdCompatible(wf.igBusinessAccountId, comment.instagramAccountId),
-    );
-    if (exact) return exact;
+    // Prioridade 1: Fluxo vinculado exatamente ao post/Reel comentado (permite ganchos diferentes até com a mesma palavra-chave!)
+    if (comment.mediaId) {
+      const exactPostMatches = activeCommentFlows.filter(
+        (wf) =>
+          wf.targetPostScope === 'specific' &&
+          Boolean(wf.targetPostId) &&
+          wf.targetPostId === comment.mediaId,
+      );
+      const exactWinner = pickByAccountPriority(exactPostMatches);
+      if (exactWinner) return exactWinner;
+    }
 
-    // Fallback seguro para contas com ID de Página vs ID do Instagram no Login Unificado
-    return this.workflows.find((wf) => matchesPostAndKeyword(wf)) ?? null;
+    // Prioridade 2: Fluxo específico vinculado por link/rascunho (sem ID numérico da Meta) quando corresponde à palavra-chave
+    const manualSpecificMatches = activeCommentFlows.filter(
+      (wf) =>
+        wf.targetPostScope === 'specific' &&
+        (!wf.targetPostId ||
+          wf.targetPostId.startsWith('url_') ||
+          wf.targetPostId.startsWith('draft_')),
+    );
+    const manualWinner = pickByAccountPriority(manualSpecificMatches);
+    if (manualWinner) return manualWinner;
+
+    // Prioridade 3: Fluxo global ("Qualquer post ou Reel da conta") como fallback
+    const anyPostMatches = activeCommentFlows.filter((wf) => wf.targetPostScope !== 'specific');
+    return pickByAccountPriority(anyPostMatches);
   }
 
   private findMatchingDmWorkflow(dm: NormalizedIncomingDM): SyncedWorkflow | null {

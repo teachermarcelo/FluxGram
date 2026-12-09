@@ -241,7 +241,7 @@ export function subscribeWorkflows(
   onError?: (error: Error) => void,
 ): Unsubscribe {
   const path = 'workflows';
-  const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(30));
+  const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(500));
 
   return onSnapshot(
     q,

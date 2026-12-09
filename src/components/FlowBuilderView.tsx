@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Gift,
   Image as ImageIcon,
   Instagram,
   Link2,
@@ -18,6 +19,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Search,
   Send,
   SlidersHorizontal,
   Tag,
@@ -25,6 +27,7 @@ import {
   Users,
 } from 'lucide-react';
 import { InstagramPostsModal } from './InstagramPostsModal.tsx';
+import { PostHookWizardModal } from './PostHookWizardModal.tsx';
 import type { InstagramAccountRecord } from '../lib/fluxgram-repository.ts';
 import {
   deleteWorkflow,
@@ -270,8 +273,13 @@ export function FlowBuilderView({
   ]);
   const [flowActive, setFlowActive] = useState(true);
 
-  // Popup de postagens e publicação direta
+  // Popup de postagens, publicação direta e assistente de gancho ilimitado por post
   const [postsModalOpen, setPostsModalOpen] = useState(false);
+  const [hookWizardOpen, setHookWizardOpen] = useState(false);
+
+  // Busca e filtro para gerenciar vários fluxos/ganchos por post
+  const [flowSearch, setFlowSearch] = useState('');
+  const [flowFilter, setFlowFilter] = useState<'all' | 'specific_post' | 'active'>('all');
 
   // Diagnóstico ao vivo do motor de automação real
   const [diagnostics, setDiagnostics] = useState<LiveDiagnostics | null>(null);
@@ -544,6 +552,70 @@ export function FlowBuilderView({
     }
   }
 
+  async function handleDuplicateWorkflow(wf: WorkflowRecord) {
+    setSaving(true);
+    setNotice(null);
+    try {
+      const clonedSteps: WorkflowStep[] = wf.steps.map((s, idx) => ({
+        ...s,
+        id: `step_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+      }));
+      const clonedId = await saveWorkflow(ownerId, {
+        instagramAccountId: wf.instagramAccountId,
+        name: `${wf.name} (Novo Post)`.slice(0, 120),
+        triggerType: wf.triggerType,
+        triggerKeywords: wf.triggerKeywords,
+        targetPostScope: 'any',
+        targetPostId: '',
+        targetPostCaption: '',
+        targetPostPermalink: '',
+        steps: clonedSteps,
+        isActive: true,
+      });
+      setSelectedWorkflowId(clonedId);
+      setIsNewDraft(false);
+      setNotice({
+        kind: 'success',
+        text: 'Fluxo duplicado! Agora escolha o novo post ou altere o link do material e clique em Salvar.',
+      });
+    } catch {
+      setNotice({ kind: 'error', text: 'Não foi possível duplicar o fluxo.' });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCreateHookFlow(payload: {
+    name: string;
+    instagramAccountId: string;
+    triggerKeywords: string[];
+    targetPostScope: TargetPostScope;
+    targetPostId: string;
+    targetPostCaption: string;
+    targetPostPermalink: string;
+    steps: WorkflowStep[];
+    isActive: boolean;
+  }) {
+    const savedId = await saveWorkflow(ownerId, {
+      instagramAccountId: payload.instagramAccountId,
+      name: payload.name,
+      triggerType: 'comment_keyword',
+      triggerKeywords: payload.triggerKeywords,
+      targetPostScope: payload.targetPostScope,
+      targetPostId: payload.targetPostId,
+      targetPostCaption: payload.targetPostCaption,
+      targetPostPermalink: payload.targetPostPermalink,
+      steps: payload.steps,
+      isActive: payload.isActive,
+    });
+    setSelectedWorkflowId(savedId);
+    setIsNewDraft(false);
+    setNotice({
+      kind: 'success',
+      text: `Gancho "${payload.name}" criado e ativado! Você pode criar quantos posts quiser.`,
+    });
+  }
+
   async function handleCopyWebhookUrl() {
     const url =
       typeof window !== 'undefined'
@@ -709,6 +781,15 @@ export function FlowBuilderView({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={() => setHookWizardOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-[#5B35F5] via-[#7C3AED] to-[#EC4899] rounded-xl shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap"
+          >
+            <Gift className="w-3.5 h-3.5" />
+            <span>+ Novo Gancho (Post)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setPostsModalOpen(true)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-violet-800 bg-white border border-violet-200 rounded-xl shadow-xs hover:bg-violet-50 hover:border-violet-400 transition-colors whitespace-nowrap"
           >
@@ -732,10 +813,10 @@ export function FlowBuilderView({
           <button
             type="button"
             onClick={() => applyTemplate(templateKey)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-gradient-to-r from-[#5B35F5] via-[#7C3AED] to-[#EC4899] rounded-xl shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-violet-800 bg-violet-50 border border-violet-200 rounded-xl hover:bg-violet-100 transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Novo Fluxo</span>
+            <span>Fluxo em Branco</span>
           </button>
         </div>
       </div>
@@ -841,24 +922,79 @@ export function FlowBuilderView({
 
       {/* Estúdio em 3 Colunas */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Coluna 1: Meus Fluxos */}
-        <aside className="xl:col-span-3 bg-white border border-violet-100 rounded-2xl p-4 shadow-xs space-y-3.5">
+        {/* Coluna 1: Meus Fluxos (suporta dezenas/centenas de posts e materiais gratuitos) */}
+        <aside className="xl:col-span-3 bg-white border border-violet-100 rounded-2xl p-4 shadow-xs space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-slate-900">
-              Meus Fluxos{' '}
-              <span className="font-mono text-xs font-medium text-slate-400 tabular-nums">
-                ({workflows.length})
-              </span>
-            </h2>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Meus Fluxos{' '}
+                <span className="font-mono text-xs font-medium text-slate-400 tabular-nums">
+                  ({workflows.length})
+                </span>
+              </h2>
+              <p className="text-[11px] text-slate-500">Ilimitados · 1 por post ou material</p>
+            </div>
             <button
               type="button"
-              onClick={() => applyTemplate('comment_link')}
-              aria-label="Criar novo fluxo"
-              className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-gradient-to-r from-[#5B35F5] to-[#7C3AED] text-white hover:opacity-95 transition-opacity"
+              onClick={() => setHookWizardOpen(true)}
+              title="Criar novo gancho para post"
+              aria-label="Criar novo gancho para post"
+              className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-gradient-to-r from-[#5B35F5] to-[#EC4899] text-white hover:opacity-95 transition-opacity shrink-0"
             >
               <Plus className="w-4 h-4" />
             </button>
           </div>
+
+          {workflows.length > 0 && (
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={flowSearch}
+                  onChange={(e) => setFlowSearch(e.target.value)}
+                  placeholder="Buscar por nome, post ou palavra..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs text-slate-800 bg-slate-50 border border-violet-100 rounded-xl focus:bg-white focus:border-violet-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 p-1 bg-violet-50/70 rounded-xl text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setFlowFilter('all')}
+                  className={`py-1 rounded-lg transition-colors ${
+                    flowFilter === 'all'
+                      ? 'bg-white text-violet-900 shadow-xs'
+                      : 'text-slate-500 hover:text-violet-800'
+                  }`}
+                >
+                  Todos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlowFilter('specific_post')}
+                  className={`py-1 rounded-lg transition-colors ${
+                    flowFilter === 'specific_post'
+                      ? 'bg-white text-violet-900 shadow-xs'
+                      : 'text-slate-500 hover:text-violet-800'
+                  }`}
+                >
+                  Por Post
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlowFilter('active')}
+                  className={`py-1 rounded-lg transition-colors ${
+                    flowFilter === 'active'
+                      ? 'bg-white text-violet-900 shadow-xs'
+                      : 'text-slate-500 hover:text-violet-800'
+                  }`}
+                >
+                  Ativos
+                </button>
+              </div>
+            </div>
+          )}
 
           {loading ? (
             <div className="space-y-2.5">
@@ -866,107 +1002,191 @@ export function FlowBuilderView({
               <div className="h-16 bg-violet-50 rounded-xl animate-pulse" />
             </div>
           ) : workflows.length === 0 ? (
-            <div className="p-4 rounded-xl bg-violet-50/50 border border-violet-100 text-xs text-slate-600 leading-relaxed">
-              Nenhum fluxo salvo ainda. Clique em <strong className="text-violet-800">Editar</strong>{' '}
-              em qualquer bloco e depois em{' '}
-              <strong className="text-violet-800">Salvar Alterações</strong>.
+            <div className="p-4 rounded-xl bg-violet-50/50 border border-violet-100 text-xs text-slate-600 leading-relaxed space-y-2.5">
+              <p>
+                Nenhum fluxo salvo ainda. Clique em{' '}
+                <strong className="text-violet-800">+ Novo Gancho (Post)</strong> para criar sua
+                primeira automação de material gratuito.
+              </p>
+              <button
+                type="button"
+                onClick={() => setHookWizardOpen(true)}
+                className="w-full py-2 text-xs font-bold text-white bg-gradient-to-r from-[#5B35F5] to-[#EC4899] rounded-xl"
+              >
+                Criar Primeiro Gancho
+              </button>
             </div>
           ) : (
-            <ul className="space-y-2.5">
-              {workflows.map((wf) => {
-                const isSelected = !isNewDraft && wf.id === selectedWorkflowId;
+            (() => {
+              const queryText = flowSearch.trim().toLowerCase();
+              const filteredWorkflows = workflows.filter((wf) => {
+                if (flowFilter === 'specific_post' && wf.targetPostScope !== 'specific') {
+                  return false;
+                }
+                if (flowFilter === 'active' && !wf.isActive) {
+                  return false;
+                }
+                if (!queryText) return true;
+                const haystack = [
+                  wf.name,
+                  wf.targetPostCaption || '',
+                  wf.triggerKeywords.join(' '),
+                  ...wf.steps.map((s) => `${s.crmTag} ${s.buttonLabel}`),
+                ]
+                  .join(' ')
+                  .toLowerCase();
+                return haystack.includes(queryText);
+              });
+
+              if (filteredWorkflows.length === 0) {
                 return (
-                  <li
-                    key={wf.id}
-                    className={`rounded-xl border transition-all p-3 ${
-                      isSelected
-                        ? 'border-violet-500 bg-violet-50/45 shadow-xs'
-                        : 'border-violet-100 bg-white hover:border-violet-200'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      {wf.triggerType === 'comment_keyword' ? (
-                        <InstagramIconBadge size="sm" />
-                      ) : wf.steps.some((s) => s.type === 'ai_agent') ? (
-                        <span className="w-7 h-7 rounded-lg bg-violet-100 text-violet-700 inline-flex items-center justify-center shrink-0">
-                          <Bot className="w-4 h-4" />
-                        </span>
-                      ) : (
-                        <span className="w-7 h-7 rounded-lg bg-sky-100 text-sky-600 inline-flex items-center justify-center shrink-0">
-                          <Send className="w-4 h-4" />
-                        </span>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => loadWorkflow(wf)}
-                        className="text-left min-w-0 flex-1"
-                      >
-                        <div className="text-xs font-bold text-slate-900 truncate">{wf.name}</div>
-                        <div className="mt-1 flex items-center gap-2 text-[11px]">
-                          <span
-                            className={`font-semibold ${
-                              wf.isActive ? 'text-emerald-700' : 'text-slate-500'
-                            }`}
-                          >
-                            {wf.isActive ? 'Ativo' : 'Pausado'}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300">
-                            ·
-                          </span>
-                          <span className="text-slate-500 font-mono tabular-nums">
-                            {wf.executionsCount} exec.
-                          </span>
-                        </div>
-                      </button>
-
-                      {confirmDeleteId === wf.id ? (
-                        <div className="flex items-center gap-1.5 text-[11px] shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteWorkflow(wf.id)}
-                            className="font-bold text-red-600"
-                          >
-                            Sim
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="text-slate-500"
-                          >
-                            Não
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(wf.id)}
-                          aria-label={`Excluir ${wf.name}`}
-                          className="p-1 text-slate-400 hover:text-red-600 shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="mt-2 pt-2 border-t border-violet-100/80 flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500 truncate">
-                        {wf.triggerType === 'comment_keyword' && wf.targetPostScope === 'specific'
-                          ? 'Post específico'
-                          : `${wf.steps.length} ações`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleActive(wf)}
-                        className="font-semibold text-violet-700 hover:text-violet-900"
-                      >
-                        {wf.isActive ? 'Pausar' : 'Ativar'}
-                      </button>
-                    </div>
-                  </li>
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-500 text-center">
+                    Nenhum fluxo encontrado para este filtro.
+                  </div>
                 );
-              })}
-            </ul>
+              }
+
+              return (
+                <ul className="space-y-2.5 max-h-[620px] overflow-y-auto pr-0.5">
+                  {filteredWorkflows.map((wf) => {
+                    const isSelected = !isNewDraft && wf.id === selectedWorkflowId;
+                    return (
+                      <li
+                        key={wf.id}
+                        className={`rounded-xl border transition-all p-3 ${
+                          isSelected
+                            ? 'border-violet-500 bg-violet-50/45 shadow-xs'
+                            : 'border-violet-100 bg-white hover:border-violet-200'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          {wf.triggerType === 'comment_keyword' ? (
+                            <InstagramIconBadge size="sm" />
+                          ) : wf.steps.some((s) => s.type === 'ai_agent') ? (
+                            <span className="w-7 h-7 rounded-lg bg-violet-100 text-violet-700 inline-flex items-center justify-center shrink-0">
+                              <Bot className="w-4 h-4" />
+                            </span>
+                          ) : (
+                            <span className="w-7 h-7 rounded-lg bg-sky-100 text-sky-600 inline-flex items-center justify-center shrink-0">
+                              <Send className="w-4 h-4" />
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => loadWorkflow(wf)}
+                            className="text-left min-w-0 flex-1"
+                          >
+                            <div className="text-xs font-bold text-slate-900 truncate">
+                              {wf.name}
+                            </div>
+                            <div className="mt-1 flex items-center gap-2 text-[11px]">
+                              <span
+                                className={`font-semibold ${
+                                  wf.isActive ? 'text-emerald-700' : 'text-slate-500'
+                                }`}
+                              >
+                                {wf.isActive ? 'Ativo' : 'Pausado'}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-300">
+                                ·
+                              </span>
+                              <span className="text-slate-500 font-mono tabular-nums">
+                                {wf.executionsCount} exec.
+                              </span>
+                            </div>
+                          </button>
+
+                          {confirmDeleteId === wf.id ? (
+                            <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteWorkflow(wf.id)}
+                                className="font-bold text-red-600"
+                              >
+                                Sim
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-slate-500"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleDuplicateWorkflow(wf)}
+                                title="Duplicar para outro post"
+                                aria-label={`Duplicar ${wf.name}`}
+                                className="p-1 text-slate-400 hover:text-violet-700"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(wf.id)}
+                                title="Excluir fluxo"
+                                aria-label={`Excluir ${wf.name}`}
+                                className="p-1 text-slate-400 hover:text-red-600"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Resumo do post vinculado e palavras-chave */}
+                        {wf.triggerType === 'comment_keyword' && (
+                          <div className="mt-2 space-y-1">
+                            <div className="flex items-center gap-1 text-[11px] text-slate-600 truncate">
+                              <ImageIcon className="w-3 h-3 text-pink-500 shrink-0" />
+                              <span className="truncate">
+                                {wf.targetPostScope === 'specific'
+                                  ? wf.targetPostCaption || 'Post específico'
+                                  : 'Qualquer post da conta'}
+                              </span>
+                            </div>
+                            {wf.triggerKeywords.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {wf.triggerKeywords.slice(0, 3).map((kw) => (
+                                  <span
+                                    key={kw}
+                                    className="px-1.5 py-0.5 rounded-md bg-violet-100/70 text-violet-800 text-[10px] font-semibold"
+                                  >
+                                    {kw}
+                                  </span>
+                                ))}
+                                {wf.triggerKeywords.length > 3 && (
+                                  <span className="text-[10px] text-slate-400">
+                                    +{wf.triggerKeywords.length - 3}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="mt-2 pt-2 border-t border-violet-100/80 flex items-center justify-between text-[11px]">
+                          <span className="text-slate-500 truncate">
+                            {wf.steps.length} ações
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleActive(wf)}
+                            className="font-semibold text-violet-700 hover:text-violet-900"
+                          >
+                            {wf.isActive ? 'Pausar' : 'Ativar'}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              );
+            })()
           )}
         </aside>
 
@@ -1912,6 +2132,16 @@ export function FlowBuilderView({
         onSelectAnyPost={handleSelectAnyPost}
         onSelectSpecificPost={handleSelectSpecificPost}
         onNavigateToConnect={onNavigateToConnect}
+      />
+
+      {/* Assistente Rápido de Ganchos / Materiais Gratuitos Ilimitados por Post */}
+      <PostHookWizardModal
+        open={hookWizardOpen}
+        onClose={() => setHookWizardOpen(false)}
+        account={selectedAccount}
+        agents={agents}
+        existingWorkflows={workflows}
+        onCreateHookFlow={handleCreateHookFlow}
       />
     </div>
   );

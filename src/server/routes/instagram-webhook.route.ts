@@ -359,7 +359,7 @@ export function createInstagramWebhookRouter(): Router {
     ]);
 
     const syncedWorkflows: SyncedWorkflow[] = rawWorkflows
-      .slice(0, 30)
+      .slice(0, 500)
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
       .map((wf) => ({
         id: String(wf.id || '').slice(0, 128),

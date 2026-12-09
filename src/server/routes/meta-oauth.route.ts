@@ -597,7 +597,7 @@ export function createMetaOAuthRouter(): Router {
       const fetchMediaFrom = async (baseUrl: string) => {
         const url = new URL(baseUrl);
         url.searchParams.set('fields', fields);
-        url.searchParams.set('limit', '12');
+        url.searchParams.set('limit', '24');
         url.searchParams.set('access_token', accessToken);
         const resp = await fetch(url.toString());
         if (!resp.ok) return null;
