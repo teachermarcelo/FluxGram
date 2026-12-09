@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type {
   MetaInstagramWebhookPayload,
+  NormalizedIncomingComment,
   NormalizedIncomingDM,
   WebhookAuditEvent,
 } from '../types/meta-webhook.ts';
@@ -16,6 +17,7 @@ export interface ChallengeValidationResult {
 
 export interface ExtractionResult {
   messages: NormalizedIncomingDM[];
+  comments: NormalizedIncomingComment[];
   ignoredEchoCount: number;
   ignoredDuplicateCount: number;
   ignoredNonTextCount: number;
@@ -97,10 +99,6 @@ export function verifyMetaSignature(
   return safeStringEquals(signatureHeader, expectedSignature);
 }
 
-/**
- * Armazenamento em memória da Etapa 1 (ring buffer + controle de idempotência por `mid`).
- * Na Etapa 2 será substituído pelos repositórios PostgreSQL (`messages` e `webhook_events`).
- */
 export class InstagramWebhookService {
   private readonly auditLog: WebhookAuditEvent[] = [];
   private readonly processedMessageIds = new Set<string>();
@@ -111,60 +109,106 @@ export class InstagramWebhookService {
     source: 'live_meta' | 'webhook_lab' = 'live_meta',
   ): ExtractionResult {
     const messages: NormalizedIncomingDM[] = [];
+    const comments: NormalizedIncomingComment[] = [];
     let ignoredEchoCount = 0;
     let ignoredDuplicateCount = 0;
     let ignoredNonTextCount = 0;
 
     if (payload.object !== 'instagram' || !Array.isArray(payload.entry)) {
-      return { messages, ignoredEchoCount, ignoredDuplicateCount, ignoredNonTextCount };
+      return { messages, comments, ignoredEchoCount, ignoredDuplicateCount, ignoredNonTextCount };
     }
 
     for (const entry of payload.entry) {
-      if (!Array.isArray(entry.messaging)) {
-        continue;
+      // 1. Direct Messages (entry[].messaging[])
+      if (Array.isArray(entry.messaging)) {
+        for (const event of entry.messaging) {
+          const msg = event.message;
+          if (!msg) {
+            ignoredNonTextCount += 1;
+            continue;
+          }
+
+          if (msg.is_echo) {
+            ignoredEchoCount += 1;
+            continue;
+          }
+
+          if (msg.is_deleted || typeof msg.text !== 'string' || msg.text.trim().length === 0) {
+            ignoredNonTextCount += 1;
+            continue;
+          }
+
+          if (this.processedMessageIds.has(msg.mid)) {
+            ignoredDuplicateCount += 1;
+            continue;
+          }
+
+          this.markMessageProcessed(msg.mid);
+
+          messages.push({
+            messageId: msg.mid,
+            instagramAccountId: entry.id,
+            senderIgsid: event.sender?.id ?? 'unknown',
+            recipientIgsid: event.recipient?.id ?? entry.id,
+            text: msg.text.trim(),
+            receivedAt: new Date(
+              typeof event.timestamp === 'number' ? event.timestamp : Date.now(),
+            ).toISOString(),
+            source,
+          });
+        }
       }
 
-      for (const event of entry.messaging) {
-        const msg = event.message;
-        if (!msg) {
-          ignoredNonTextCount += 1;
-          continue;
+      // 2. Comentários em Posts e Reels (entry[].changes[] com field === 'comments')
+      if (Array.isArray(entry.changes)) {
+        for (const change of entry.changes) {
+          if (change.field !== 'comments' || !change.value) {
+            continue;
+          }
+          const val = change.value;
+          const commentId = val.id?.trim();
+          const text = typeof val.text === 'string' ? val.text.trim() : '';
+
+          if (!commentId || !text) {
+            ignoredNonTextCount += 1;
+            continue;
+          }
+
+          // Evita responder ao próprio comentário da conta dona do perfil
+          if (val.from?.id && val.from.id === entry.id) {
+            ignoredEchoCount += 1;
+            continue;
+          }
+
+          const dedupeKey = `comment:${commentId}`;
+          if (this.processedMessageIds.has(dedupeKey)) {
+            ignoredDuplicateCount += 1;
+            continue;
+          }
+
+          this.markMessageProcessed(dedupeKey);
+
+          comments.push({
+            commentId,
+            instagramAccountId: entry.id,
+            mediaId: val.media?.id ?? '',
+            senderId: val.from?.id ?? 'unknown',
+            senderUsername: val.from?.username ?? 'usuario_instagram',
+            text,
+            receivedAt: new Date(
+              typeof entry.time === 'number'
+                ? entry.time < 1e12
+                  ? entry.time * 1000
+                  : entry.time
+                : Date.now(),
+            ).toISOString(),
+            source,
+          });
         }
-
-        // Evita loops infinitos ignorando ecos de mensagens enviadas pela própria página
-        if (msg.is_echo) {
-          ignoredEchoCount += 1;
-          continue;
-        }
-
-        if (msg.is_deleted || typeof msg.text !== 'string' || msg.text.trim().length === 0) {
-          ignoredNonTextCount += 1;
-          continue;
-        }
-
-        // Idempotência: a Meta pode reenviar o mesmo evento (retry) se houver latência de rede
-        if (this.processedMessageIds.has(msg.mid)) {
-          ignoredDuplicateCount += 1;
-          continue;
-        }
-
-        this.markMessageProcessed(msg.mid);
-
-        messages.push({
-          messageId: msg.mid,
-          instagramAccountId: entry.id,
-          senderIgsid: event.sender?.id ?? 'unknown',
-          recipientIgsid: event.recipient?.id ?? entry.id,
-          text: msg.text.trim(),
-          receivedAt: new Date(
-            typeof event.timestamp === 'number' ? event.timestamp : Date.now(),
-          ).toISOString(),
-          source,
-        });
       }
     }
 
-    return { messages, ignoredEchoCount, ignoredDuplicateCount, ignoredNonTextCount };
+    return { messages, comments, ignoredEchoCount, ignoredDuplicateCount, ignoredNonTextCount };
   }
 
   recordAuditEvent(event: Omit<WebhookAuditEvent, 'id' | 'receivedAt'>): WebhookAuditEvent {

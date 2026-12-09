@@ -18,7 +18,12 @@ import { db, handleFirestoreError, OperationType } from './firebase.ts';
 export type ResponseStyle = 'precise' | 'balanced' | 'creative';
 export type ReplyLength = 'short' | 'medium' | 'detailed';
 export type TriggerType = 'dm_keyword' | 'comment_keyword' | 'first_message' | 'story_reply';
-export type StepActionType = 'send_text' | 'send_button_link' | 'save_crm' | 'ai_agent';
+export type StepActionType =
+  | 'reply_comment'
+  | 'send_text'
+  | 'send_button_link'
+  | 'save_crm'
+  | 'ai_agent';
 
 export interface AiAgentRecord {
   id: string;

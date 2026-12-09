@@ -1,16 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   Bot,
   Check,
+  CheckCircle2,
+  Copy,
   ExternalLink,
   Image as ImageIcon,
   Instagram,
   Link2,
   Maximize2,
+  MessageCircle,
   MessageSquareText,
   Minus,
+  Pencil,
   Play,
   Plus,
   Send,
@@ -53,11 +58,31 @@ interface SimulationLogEntry {
   button?: { label: string; url: string };
 }
 
+interface LiveDiagnostics {
+  syncedWorkflowsCount: number;
+  activeWorkflowsCount: number;
+  activeTokenIgAccountIds: string[];
+  metaAppSecretConfigured: boolean;
+  verifyTokenConfigured: boolean;
+  webhookUrl: string;
+  lastSyncedAt: string | null;
+  recentExecutions: Array<{
+    id: string;
+    timestamp: string;
+    eventKind: 'comment' | 'dm';
+    workflowName: string;
+    senderLabel: string;
+    incomingText: string;
+    deliveryMode: 'meta_live' | 'dry_run_no_token' | 'meta_error';
+    actionsSummary: string[];
+  }>;
+}
+
 const TRIGGER_META: Record<TriggerType, { label: string; needsKeywords: boolean; hint: string }> = {
   comment_keyword: {
     label: 'Cliente comenta palavra-chave',
     needsKeywords: true,
-    hint: 'Dispara quando alguém comenta uma das palavras abaixo em um post ou Reel.',
+    hint: 'Dispara quando alguém comenta uma das palavras abaixo no post ou Reel escolhido.',
   },
   dm_keyword: {
     label: 'Cliente envia DM com palavra-chave',
@@ -85,23 +110,35 @@ const ACTION_META: Record<
     borderClass: string;
     dotClass: string;
     iconClass: string;
+    badgeBg: string;
   }
 > = {
-  send_text: {
-    label: 'Enviar DM de texto',
-    shortLabel: 'Texto DM',
-    icon: MessageSquareText,
-    borderClass: 'border-sky-400/80',
-    dotClass: 'bg-sky-500',
-    iconClass: 'text-sky-600',
+  reply_comment: {
+    label: 'Responder no Comentário',
+    shortLabel: 'Resp. Comentário',
+    icon: MessageCircle,
+    borderClass: 'border-amber-400/90',
+    dotClass: 'bg-amber-500',
+    iconClass: 'text-amber-600',
+    badgeBg: 'bg-amber-50 text-amber-800',
   },
   send_button_link: {
     label: 'Enviar DM com Botão/Link',
-    shortLabel: 'Botão/Link',
+    shortLabel: 'DM + Botão/Link',
     icon: Send,
     borderClass: 'border-blue-400/90',
     dotClass: 'bg-blue-500',
     iconClass: 'text-blue-600',
+    badgeBg: 'bg-blue-50 text-blue-800',
+  },
+  send_text: {
+    label: 'Enviar DM de texto',
+    shortLabel: 'DM de Texto',
+    icon: MessageSquareText,
+    borderClass: 'border-sky-400/80',
+    dotClass: 'bg-sky-500',
+    iconClass: 'text-sky-600',
+    badgeBg: 'bg-sky-50 text-sky-800',
   },
   save_crm: {
     label: 'Salvar Tag no CRM',
@@ -110,6 +147,7 @@ const ACTION_META: Record<
     borderClass: 'border-violet-400/90',
     dotClass: 'bg-violet-600',
     iconClass: 'text-violet-600',
+    badgeBg: 'bg-violet-50 text-violet-800',
   },
   ai_agent: {
     label: 'Agente de IA (Opcional)',
@@ -118,17 +156,17 @@ const ACTION_META: Record<
     borderClass: 'border-emerald-400/90',
     dotClass: 'bg-emerald-500',
     iconClass: 'text-emerald-600',
+    badgeBg: 'bg-emerald-50 text-emerald-800',
   },
 };
 
 function InstagramIconBadge({ size = 'md' }: { size?: 'sm' | 'md' }) {
   const box = size === 'sm' ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl';
-  const icon = size === 'sm' ? 'w-4 h-4' : 'w-4 h-4';
   return (
     <span
       className={`${box} inline-flex items-center justify-center bg-gradient-to-tr from-amber-400 via-pink-500 to-violet-600 text-white shrink-0`}
     >
-      <Instagram className={icon} />
+      <Instagram className="w-4 h-4" />
     </span>
   );
 }
@@ -139,12 +177,24 @@ function createDefaultStep(
   defaultAgentId: string,
 ): WorkflowStep {
   const id = `step_${Date.now()}_${index}`;
+  if (type === 'reply_comment') {
+    return {
+      id,
+      type,
+      label: 'Responder no Comentário',
+      content: 'Enviei o link no seu Direct! Dá uma olhada lá 👇',
+      buttonLabel: '',
+      buttonUrl: '',
+      crmTag: '',
+      aiAgentId: '',
+    };
+  }
   if (type === 'send_button_link') {
     return {
       id,
       type,
       label: 'Enviar DM com Botão/Link',
-      content: 'Aqui está o link oficial que você pediu!',
+      content: 'Oi! Aqui está o link oficial que você pediu nos comentários 👇',
       buttonLabel: 'Acessar agora',
       buttonUrl: 'https://fluent-classes.vercel.app',
       crmTag: '',
@@ -168,7 +218,7 @@ function createDefaultStep(
       id,
       type,
       label: 'Agente de IA',
-      content: 'Continue o atendimento respondendo as dúvidas do cliente com cordialidade.',
+      content: 'Continue o atendimento tirando dúvidas sobre o link enviado com cordialidade.',
       buttonLabel: '',
       buttonUrl: '',
       crmTag: '',
@@ -196,30 +246,36 @@ export function FlowBuilderView({
   onNavigateToAgents,
   onNavigateToConnect,
 }: FlowBuilderViewProps) {
+  const inspectorRef = useRef<HTMLElement | null>(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const [isNewDraft, setIsNewDraft] = useState(false);
   const [templateKey, setTemplateKey] = useState<'comment_link' | 'dm_ai' | 'welcome_dm'>(
     'comment_link',
   );
 
-  // Editable workflow draft state
+  // Editable workflow draft state (estrutura profissional completa Comentário -> Resposta Pública -> DM Link -> CRM -> IA)
   const [flowName, setFlowName] = useState('Entrega de Link por Comentário');
   const [instagramAccountId, setInstagramAccountId] = useState('');
   const [triggerType, setTriggerType] = useState<TriggerType>('comment_keyword');
-  const [keywordsText, setKeywordsText] = useState('quero, link, preço');
+  const [keywordsText, setKeywordsText] = useState('quero, eu quero, link, preço');
   const [targetPostScope, setTargetPostScope] = useState<TargetPostScope>('any');
   const [targetPostId, setTargetPostId] = useState('');
   const [targetPostCaption, setTargetPostCaption] = useState('');
   const [targetPostPermalink, setTargetPostPermalink] = useState('');
   const [steps, setSteps] = useState<WorkflowStep[]>(() => [
-    createDefaultStep('send_button_link', 1, ''),
-    createDefaultStep('save_crm', 2, ''),
-    createDefaultStep('ai_agent', 3, ''),
+    createDefaultStep('reply_comment', 1, ''),
+    createDefaultStep('send_button_link', 2, ''),
+    createDefaultStep('save_crm', 3, ''),
+    createDefaultStep('ai_agent', 4, ''),
   ]);
   const [flowActive, setFlowActive] = useState(true);
 
   // Popup de postagens e publicação direta
   const [postsModalOpen, setPostsModalOpen] = useState(false);
+
+  // Diagnóstico ao vivo do motor de automação real
+  const [diagnostics, setDiagnostics] = useState<LiveDiagnostics | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   // Selection, zoom & inspector tabs
   const [selectedNodeId, setSelectedNodeId] = useState<'trigger' | string>('trigger');
@@ -238,6 +294,26 @@ export function FlowBuilderView({
   const [simError, setSimError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    const loadDiagnostics = () => {
+      fetch('/api/automation/diagnostics')
+        .then((r) => r.json())
+        .then((data: LiveDiagnostics) => {
+          if (active) setDiagnostics(data);
+        })
+        .catch(() => {
+          if (active) setDiagnostics(null);
+        });
+    };
+    loadDiagnostics();
+    const timer = setInterval(loadDiagnostics, 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [workflows.length, accounts.length]);
+
+  useEffect(() => {
     if (!instagramAccountId && accounts.length > 0 && workflows.length === 0) {
       setInstagramAccountId(accounts[0].id);
     }
@@ -254,6 +330,14 @@ export function FlowBuilderView({
       loadWorkflow(current);
     }
   }, [workflows, selectedWorkflowId, isNewDraft]);
+
+  function openNodeEditor(nodeId: 'trigger' | string) {
+    setSelectedNodeId(nodeId);
+    setInspectorTab('properties');
+    if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+      inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
 
   function loadWorkflow(wf: WorkflowRecord) {
     setSelectedWorkflowId(wf.id);
@@ -296,12 +380,13 @@ export function FlowBuilderView({
       setFlowName('Entrega de Link por Comentário');
       setTriggerType('comment_keyword');
       setSimEventType('comment_keyword');
-      setKeywordsText('quero, link, preço');
+      setKeywordsText('quero, eu quero, link, preço');
       setSimMessage('Eu quero o link!');
       setSteps([
-        createDefaultStep('send_button_link', 1, firstAgentId),
-        createDefaultStep('save_crm', 2, firstAgentId),
-        createDefaultStep('ai_agent', 3, firstAgentId),
+        createDefaultStep('reply_comment', 1, firstAgentId),
+        createDefaultStep('send_button_link', 2, firstAgentId),
+        createDefaultStep('save_crm', 3, firstAgentId),
+        createDefaultStep('ai_agent', 4, firstAgentId),
       ]);
     } else if (template === 'welcome_dm') {
       setFlowName('Boas-vindas no DM');
@@ -353,8 +438,25 @@ export function FlowBuilderView({
     }
     const newStep = createDefaultStep(type, steps.length + 1, agents[0]?.id ?? '');
     setSteps((prev) => [...prev, newStep]);
-    setSelectedNodeId(newStep.id);
-    setInspectorTab('properties');
+    openNodeEditor(newStep.id);
+  }
+
+  function handleDuplicateStep(step: WorkflowStep, index: number) {
+    if (steps.length >= 8) {
+      setNotice({ kind: 'error', text: 'Cada fluxo suporta até 8 blocos de ação.' });
+      return;
+    }
+    const copy: WorkflowStep = {
+      ...step,
+      id: `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label: `${step.label} (cópia)`.slice(0, 120),
+    };
+    setSteps((prev) => {
+      const next = [...prev];
+      next.splice(index + 1, 0, copy);
+      return next;
+    });
+    openNodeEditor(copy.id);
   }
 
   function handleUpdateStep(stepId: string, patch: Partial<WorkflowStep>) {
@@ -408,7 +510,10 @@ export function FlowBuilderView({
 
       setSelectedWorkflowId(savedId);
       setIsNewDraft(false);
-      setNotice({ kind: 'success', text: 'Automação salva com sucesso e pronta para disparar!' });
+      setNotice({
+        kind: 'success',
+        text: 'Automação salva e sincronizada com o motor de Webhooks!',
+      });
     } catch {
       setNotice({ kind: 'error', text: 'Não foi possível salvar o fluxo no banco de dados.' });
     } finally {
@@ -439,6 +544,20 @@ export function FlowBuilderView({
     }
   }
 
+  async function handleCopyWebhookUrl() {
+    const url =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/api/webhooks/instagram`
+        : diagnostics?.webhookUrl || '';
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedWebhook(true);
+      setTimeout(() => setCopiedWebhook(false), 1800);
+    } catch {
+      setCopiedWebhook(false);
+    }
+  }
+
   async function handleRunSimulation(e: React.FormEvent) {
     e.preventDefault();
     setSimRunning(true);
@@ -447,13 +566,20 @@ export function FlowBuilderView({
     setSimMatched(null);
 
     try {
+      const normalize = (s: string) =>
+        s
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .trim();
+
       const keywords = keywordsText
         .split(',')
-        .map((k) => k.trim().toLowerCase())
+        .map((k) => normalize(k))
         .filter(Boolean);
 
       const typeMatches = simEventType === triggerType;
-      const lowerMessage = simMessage.trim().toLowerCase();
+      const lowerMessage = normalize(simMessage);
       const keywordMatches =
         !TRIGGER_META[triggerType].needsKeywords ||
         keywords.length === 0 ||
@@ -469,7 +595,13 @@ export function FlowBuilderView({
       const logs: SimulationLogEntry[] = [];
 
       for (const step of steps) {
-        if (step.type === 'send_text') {
+        if (step.type === 'reply_comment') {
+          logs.push({
+            nodeTitle: step.label,
+            actionType: 'Resposta pública no comentário',
+            output: step.content || 'Enviei no seu Direct!',
+          });
+        } else if (step.type === 'send_text') {
           logs.push({
             nodeTitle: step.label,
             actionType: 'DM de texto enviada',
@@ -478,7 +610,7 @@ export function FlowBuilderView({
         } else if (step.type === 'send_button_link') {
           logs.push({
             nodeTitle: step.label,
-            actionType: 'DM com botão enviada',
+            actionType: 'DM Private Reply com botão',
             output: step.content || 'Clique no botão abaixo:',
             button: {
               label: step.buttonLabel || 'Abrir link',
@@ -543,11 +675,19 @@ export function FlowBuilderView({
     .map((k) => k.trim())
     .filter(Boolean);
 
-  const selectedAccount = accounts.find((a) => a.id === instagramAccountId) ?? null;
+  const selectedAccount = accounts.find((a) => a.id === instagramAccountId) ?? accounts[0] ?? null;
+  const hasLiveOAuthToken = Boolean(
+    selectedAccount &&
+      diagnostics?.activeTokenIgAccountIds.includes(selectedAccount.igBusinessAccountId),
+  );
+  const webhookCallbackUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/webhooks/instagram`
+      : diagnostics?.webhookUrl || '';
 
   return (
     <div className="space-y-4">
-      {/* Barra superior do Flow Builder (Modelos + Abrir Postagens + Novo Fluxo) */}
+      {/* Barra superior do Flow Builder */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
           {selectedAccount ? (
@@ -555,8 +695,6 @@ export function FlowBuilderView({
               Conta alvo:{' '}
               <strong className="font-semibold text-violet-800">@{selectedAccount.username}</strong>
             </span>
-          ) : accounts.length > 0 ? (
-            <span>Aplicando em todas as {accounts.length} conta(s) conectada(s)</span>
           ) : (
             <button
               type="button"
@@ -586,7 +724,7 @@ export function FlowBuilderView({
             }
             className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-violet-200 rounded-xl shadow-xs focus:outline-none focus:border-violet-500"
           >
-            <option value="comment_link">Modelo: Comentário → Link</option>
+            <option value="comment_link">Modelo Pro: Comentário → Resp. + DM Link + IA</option>
             <option value="welcome_dm">Modelo: Boas-vindas no DM</option>
             <option value="dm_ai">Modelo: Atendimento com IA</option>
           </select>
@@ -602,75 +740,90 @@ export function FlowBuilderView({
         </div>
       </div>
 
-      {/* Guia interativo em 4 passos clicáveis */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-        <button
-          type="button"
-          onClick={() =>
-            accounts.length > 0
-              ? (setSelectedNodeId('trigger'), setInspectorTab('properties'))
-              : onNavigateToConnect()
-          }
-          className="text-left px-3.5 py-2.5 bg-white border border-violet-100 hover:border-violet-300 rounded-xl transition-colors"
-        >
-          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-violet-700">
-            <span>1. Conta conectada</span>
-            {accounts.length > 0 && <Check className="w-3.5 h-3.5 text-emerald-600" />}
+      {/* Checklist de Execução Real no Instagram (explica em tempo real o que está pronto para disparar no post) */}
+      <div className="bg-white border border-violet-100 rounded-2xl p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-bold text-slate-900">
+            Status da Automação Ao Vivo no Instagram
           </div>
-          <div className="mt-0.5 text-xs text-slate-600 truncate">
-            {selectedAccount
-              ? `@${selectedAccount.username}`
-              : accounts[0]
-                ? `@${accounts[0].username}`
-                : 'Clique para conectar'}
+          <div className="flex items-center gap-2 text-[11px]">
+            <code className="px-2.5 py-1 bg-violet-50 text-violet-900 rounded-lg font-mono max-w-[260px] sm:max-w-md truncate">
+              {webhookCallbackUrl}
+            </code>
+            <button
+              type="button"
+              onClick={() => void handleCopyWebhookUrl()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-violet-700 bg-white border border-violet-200 rounded-lg hover:bg-violet-50 whitespace-nowrap"
+            >
+              {copiedWebhook ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedWebhook ? 'Copiado' : 'Copiar Webhook'}</span>
+            </button>
           </div>
-        </button>
+        </div>
 
-        <button
-          type="button"
-          onClick={() => setPostsModalOpen(true)}
-          className="text-left px-3.5 py-2.5 bg-white border border-pink-200 hover:border-pink-400 rounded-xl transition-colors"
-        >
-          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-pink-600">
-            <span>2. Escolher ou criar Post</span>
-            {targetPostScope === 'specific' && targetPostId && (
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+          <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50/80 border border-slate-100">
+            {(diagnostics?.activeWorkflowsCount ?? 0) > 0 ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
             )}
+            <div className="min-w-0">
+              <div className="font-semibold text-slate-900">
+                1. Fluxo ativo no motor ({diagnostics?.activeWorkflowsCount ?? 0})
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {(diagnostics?.activeWorkflowsCount ?? 0) > 0
+                  ? 'Sincronizado e pronto para responder comentários.'
+                  : 'Clique em "Salvar Alterações" para ativar no servidor.'}
+              </div>
+            </div>
           </div>
-          <div className="mt-0.5 text-xs text-slate-600 truncate">
-            {targetPostScope === 'specific'
-              ? targetPostCaption || 'Post específico'
-              : 'Abrir popup de postagens'}
-          </div>
-        </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            const dmStep =
-              steps.find((s) => s.type === 'send_button_link' || s.type === 'send_text') ??
-              steps[0];
-            if (dmStep) setSelectedNodeId(dmStep.id);
-            setInspectorTab('properties');
-          }}
-          className="text-left px-3.5 py-2.5 bg-white border border-violet-100 hover:border-violet-300 rounded-xl transition-colors"
-        >
-          <div className="text-[11px] font-bold text-blue-600">3. Configurar DM e Link</div>
-          <div className="mt-0.5 text-xs text-slate-600 truncate">
-            Editar texto e botão da oferta
+          <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50/80 border border-slate-100">
+            {hasLiveOAuthToken ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <div className="font-semibold text-slate-900">
+                2. Token OAuth da Meta {hasLiveOAuthToken ? 'Ativo' : 'Pendente'}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {hasLiveOAuthToken ? (
+                  'Pronto para enviar DM Private Reply e resposta pública.'
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onNavigateToConnect}
+                    className="text-violet-700 font-semibold underline hover:text-violet-900"
+                  >
+                    Conecte via OAuth oficial da Meta (Sandbox não envia DM real)
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-        </button>
 
-        <button
-          type="button"
-          onClick={() => setInspectorTab('simulator')}
-          className="text-left px-3.5 py-2.5 bg-white border border-violet-100 hover:border-violet-300 rounded-xl transition-colors"
-        >
-          <div className="text-[11px] font-bold text-emerald-700">4. Salvar e Testar</div>
-          <div className="mt-0.5 text-xs text-slate-600 truncate">
-            Simular comentário + IA ao vivo
+          <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50/80 border border-slate-100">
+            {diagnostics?.metaAppSecretConfigured && diagnostics?.verifyTokenConfigured ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <div className="font-semibold text-slate-900">
+                3. Webhook Meta (`comments` + `messages`)
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Cadastre a URL acima na Meta Developers e assine os campos{' '}
+                <code className="font-mono text-slate-700">comments</code> e{' '}
+                <code className="font-mono text-slate-700">messages</code>.
+              </div>
+            </div>
           </div>
-        </button>
+        </div>
       </div>
 
       {notice && (
@@ -714,7 +867,8 @@ export function FlowBuilderView({
             </div>
           ) : workflows.length === 0 ? (
             <div className="p-4 rounded-xl bg-violet-50/50 border border-violet-100 text-xs text-slate-600 leading-relaxed">
-              Nenhum fluxo salvo ainda. Configure o gatilho e as ações ao lado e clique em{' '}
+              Nenhum fluxo salvo ainda. Clique em <strong className="text-violet-800">Editar</strong>{' '}
+              em qualquer bloco e depois em{' '}
               <strong className="text-violet-800">Salvar Alterações</strong>.
             </div>
           ) : (
@@ -817,9 +971,9 @@ export function FlowBuilderView({
         </aside>
 
         {/* Coluna 2: Canvas Visual de Nós */}
-        <section className="xl:col-span-5 bg-[#F8F7FF] bg-[radial-gradient(#D8D4F6_1.2px,transparent_1.2px)] [background-size:18px_18px] border border-violet-100 rounded-2xl p-4 sm:p-5 flex flex-col justify-between min-h-[620px] gap-5 overflow-hidden">
-          {/* Barra flutuante do fluxo selecionado */}
-          <div className="bg-white border border-violet-100 rounded-2xl px-4 py-2.5 shadow-xs flex items-center justify-between gap-3">
+        <section className="xl:col-span-5 bg-[#F8F7FF] bg-[radial-gradient(#D8D4F6_1.2px,transparent_1.2px)] [background-size:18px_18px] border border-violet-100 rounded-2xl p-4 sm:p-5 flex flex-col justify-between min-h-[660px] gap-5">
+          {/* Barra flutuante do fluxo selecionado (responsiva sem corte) */}
+          <div className="bg-white border border-violet-100 rounded-2xl px-3.5 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <InstagramIconBadge size="sm" />
               <input
@@ -847,16 +1001,13 @@ export function FlowBuilderView({
           </div>
 
           {/* Área de nós + Dock lateral de ações rápidas */}
-          <div className="flex items-start gap-3 sm:gap-4 flex-1">
+          <div className="flex items-start gap-3 flex-1">
             {/* Mini dock lateral flutuante */}
             <div className="hidden sm:flex flex-col items-center gap-1.5 p-1.5 bg-white border border-violet-100 rounded-2xl shadow-xs shrink-0">
               <button
                 type="button"
-                title="Selecionar Gatilho"
-                onClick={() => {
-                  setSelectedNodeId('trigger');
-                  setInspectorTab('properties');
-                }}
+                title="Editar Gatilho"
+                onClick={() => openNodeEditor('trigger')}
                 className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
                   selectedNodeId === 'trigger'
                     ? 'bg-pink-50 text-pink-600 ring-1 ring-pink-300'
@@ -868,6 +1019,14 @@ export function FlowBuilderView({
 
               <div className="w-5 h-px bg-violet-100 my-0.5" />
 
+              <button
+                type="button"
+                title="Adicionar Resposta no Comentário"
+                onClick={() => handleAddStep('reply_comment')}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-amber-600 hover:bg-amber-50 transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 title="Adicionar DM com Botão/Link"
@@ -903,19 +1062,14 @@ export function FlowBuilderView({
             </div>
 
             {/* Fluxograma central escalável */}
-            <div className="flex-1 flex flex-col items-center overflow-x-auto pb-2">
+            <div className="flex-1 flex flex-col items-center min-w-0 pb-2">
               <div
-                className="w-full max-w-sm flex flex-col items-center origin-top transition-transform"
+                className="w-full max-w-md flex flex-col items-center origin-top transition-transform"
                 style={{ transform: `scale(${zoom / 100})` }}
               >
                 {/* Nó Gatilho (Rosa / Instagram) */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedNodeId('trigger');
-                    setInspectorTab('properties');
-                  }}
-                  className={`relative w-full text-left bg-white rounded-2xl p-4 border-2 transition-all shadow-xs ${
+                <div
+                  className={`relative w-full bg-white rounded-2xl p-4 border-2 transition-all shadow-xs ${
                     selectedNodeId === 'trigger'
                       ? 'border-pink-500 ring-4 ring-pink-500/10'
                       : 'border-pink-300/90 hover:border-pink-400'
@@ -926,16 +1080,22 @@ export function FlowBuilderView({
                     className="w-2.5 h-2.5 rounded-full bg-pink-500 border-2 border-white absolute -left-1.5 top-1/2 -translate-y-1/2"
                   />
 
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openNodeEditor('trigger')}
+                      className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+                    >
                       <InstagramIconBadge size="sm" />
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-pink-600">Gatilho</div>
+                        <div className="text-[11px] font-bold text-pink-600">
+                          PASSO 0 · GATILHO
+                        </div>
                         <div className="text-xs font-bold text-slate-900 truncate">
                           {TRIGGER_META[triggerType].label}
                         </div>
                       </div>
-                    </div>
+                    </button>
                   </div>
 
                   {triggerType === 'comment_keyword' && (
@@ -952,7 +1112,7 @@ export function FlowBuilderView({
                   {TRIGGER_META[triggerType].needsKeywords && (
                     <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-violet-800">
                       {parsedKeywordsPreview.length > 0 ? (
-                        parsedKeywordsPreview.slice(0, 5).map((kw) => (
+                        parsedKeywordsPreview.slice(0, 6).map((kw) => (
                           <span
                             key={kw}
                             className="px-2.5 py-0.5 rounded-md bg-violet-100/80 text-violet-900"
@@ -965,7 +1125,29 @@ export function FlowBuilderView({
                       )}
                     </div>
                   )}
-                </button>
+
+                  {/* Barra de ações explícitas do Gatilho */}
+                  <div className="mt-3 pt-2.5 border-t border-pink-100 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openNodeEditor('trigger')}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-pink-700 bg-pink-50 hover:bg-pink-100 rounded-lg transition-colors"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>Editar gatilho</span>
+                    </button>
+                    {triggerType === 'comment_keyword' && (
+                      <button
+                        type="button"
+                        onClick={() => setPostsModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 rounded-lg transition-colors"
+                      >
+                        <ImageIcon className="w-3 h-3" />
+                        <span>Escolher Post</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
 
                 {/* Nós de Ação conectados por setas violeta */}
                 {steps.map((step, index) => {
@@ -982,8 +1164,8 @@ export function FlowBuilderView({
                       {/* Conector SVG violeta */}
                       <svg
                         width="24"
-                        height="28"
-                        viewBox="0 0 24 28"
+                        height="26"
+                        viewBox="0 0 24 26"
                         className="text-violet-600 shrink-0"
                         aria-hidden="true"
                       >
@@ -991,12 +1173,12 @@ export function FlowBuilderView({
                           x1="12"
                           y1="0"
                           x2="12"
-                          y2="21"
+                          y2="19"
                           stroke="currentColor"
                           strokeWidth="2"
                         />
                         <path
-                          d="M7.5 17.5 L12 23.5 L16.5 17.5"
+                          d="M7.5 16 L12 22 L16.5 16"
                           fill="none"
                           stroke="currentColor"
                           strokeWidth="2"
@@ -1008,7 +1190,7 @@ export function FlowBuilderView({
                       <div
                         className={`relative w-full bg-white rounded-2xl p-4 border-2 transition-all shadow-xs ${
                           isSelected
-                            ? `${meta.borderClass} ring-4 ring-violet-500/10`
+                            ? `${meta.borderClass} ring-4 ring-violet-500/15`
                             : `${meta.borderClass} hover:shadow-sm`
                         }`}
                       >
@@ -1017,19 +1199,22 @@ export function FlowBuilderView({
                           className={`w-2.5 h-2.5 rounded-full ${meta.dotClass} border-2 border-white absolute -left-1.5 top-1/2 -translate-y-1/2`}
                         />
 
+                        {/* Cabeçalho do Bloco */}
                         <div className="flex items-center justify-between gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedNodeId(step.id);
-                              setInspectorTab('properties');
-                            }}
+                            onClick={() => openNodeEditor(step.id)}
                             className="flex items-center gap-2 text-left min-w-0 flex-1"
                           >
                             <Icon className={`w-4 h-4 shrink-0 ${meta.iconClass}`} />
-                            <span className="text-xs font-bold text-slate-900 truncate">
-                              {step.label || meta.label}
-                            </span>
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-mono font-bold text-slate-400 mr-1.5 tabular-nums">
+                                {String(index + 1).padStart(2, '0')}
+                              </span>
+                              <span className="text-xs font-bold text-slate-900 truncate">
+                                {step.label || meta.label}
+                              </span>
+                            </div>
                           </button>
 
                           <div className="flex items-center gap-0.5 shrink-0">
@@ -1037,6 +1222,7 @@ export function FlowBuilderView({
                               type="button"
                               onClick={() => handleMoveStep(index, -1)}
                               disabled={index === 0}
+                              title="Mover para cima"
                               aria-label="Mover ação para cima"
                               className="p-1 text-slate-400 hover:text-violet-700 disabled:opacity-30"
                             >
@@ -1046,39 +1232,39 @@ export function FlowBuilderView({
                               type="button"
                               onClick={() => handleMoveStep(index, 1)}
                               disabled={index === steps.length - 1}
+                              title="Mover para baixo"
                               aria-label="Mover ação para baixo"
                               className="p-1 text-slate-400 hover:text-violet-700 disabled:opacity-30"
                             >
                               <ArrowDown className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveStep(step.id)}
-                              aria-label="Remover ação"
-                              className="p-1 text-slate-400 hover:text-red-600"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
                           </div>
                         </div>
 
+                        {/* Conteúdo do Bloco */}
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedNodeId(step.id);
-                            setInspectorTab('properties');
-                          }}
+                          onClick={() => openNodeEditor(step.id)}
                           className="mt-2.5 block w-full text-left"
                         >
-                          {step.type === 'send_button_link' ? (
+                          {step.type === 'reply_comment' ? (
+                            <div className="px-3 py-2 rounded-xl bg-amber-50/80 text-xs text-amber-950 line-clamp-2">
+                              {step.content || 'Clique em Editar para definir a resposta no comentário'}
+                            </div>
+                          ) : step.type === 'send_button_link' ? (
                             <div className="space-y-2">
                               <div className="px-3 py-2 rounded-xl bg-sky-50/80 text-xs text-slate-700 line-clamp-2">
-                                {step.content || 'Clique para editar a mensagem da DM'}
+                                {step.content || 'Clique em Editar para definir o texto da DM'}
                               </div>
                               <div className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5">
                                 <Link2 className="w-3.5 h-3.5" />
                                 <span className="truncate">{step.buttonLabel || 'Acessar agora'}</span>
                               </div>
+                              {step.buttonUrl && (
+                                <div className="text-[11px] font-mono text-slate-500 truncate">
+                                  {step.buttonUrl}
+                                </div>
+                              )}
                             </div>
                           ) : step.type === 'save_crm' ? (
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
@@ -1094,28 +1280,68 @@ export function FlowBuilderView({
                             </p>
                           ) : (
                             <div className="px-3 py-2 rounded-xl bg-slate-50 text-xs text-slate-700 line-clamp-2">
-                              {step.content || 'Clique para editar a mensagem de texto'}
+                              {step.content || 'Clique em Editar para escrever a mensagem'}
                             </div>
                           )}
                         </button>
+
+                        {/* Barra explícita: Editar · Duplicar · Remover */}
+                        <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openNodeEditor(step.id)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg transition-colors ${
+                                isSelected
+                                  ? 'bg-violet-600 text-white'
+                                  : 'bg-violet-50 text-violet-800 hover:bg-violet-100'
+                              }`}
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>{isSelected ? 'Editando' : 'Editar'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateStep(step, index)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>Duplicar</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveStep(step.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remover</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
                 })}
 
-                {/* Barra rápida de adicionar blocos (mobile e desktop) */}
-                <div className="mt-5 w-full grid grid-cols-2 gap-2">
-                  {(Object.keys(ACTION_META) as StepActionType[]).map((actionType) => (
-                    <button
-                      key={actionType}
-                      type="button"
-                      onClick={() => handleAddStep(actionType)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-violet-800 bg-white border border-violet-200 rounded-xl hover:border-violet-400 hover:bg-violet-50/60 transition-colors whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{ACTION_META[actionType].shortLabel}</span>
-                    </button>
-                  ))}
+                {/* Barra de adicionar novos blocos */}
+                <div className="mt-5 w-full space-y-2">
+                  <div className="text-[11px] font-semibold text-slate-500 text-center">
+                    Adicionar próximo passo no fluxo ({steps.length}/8)
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {(Object.keys(ACTION_META) as StepActionType[]).map((actionType) => (
+                      <button
+                        key={actionType}
+                        type="button"
+                        onClick={() => handleAddStep(actionType)}
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-2 text-[11px] font-semibold text-violet-800 bg-white border border-violet-200 rounded-xl hover:border-violet-400 hover:bg-violet-50/60 transition-colors whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{ACTION_META[actionType].shortLabel}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1159,9 +1385,12 @@ export function FlowBuilderView({
           </div>
         </section>
 
-        {/* Coluna 3: Propriedades & Testar Fluxo */}
-        <section className="xl:col-span-4 bg-white border border-violet-100 rounded-2xl p-5 shadow-xs space-y-5">
-          {/* Tabs estilo modelo */}
+        {/* Coluna 3: Editor de Propriedades & Simulador */}
+        <section
+          ref={inspectorRef}
+          className="xl:col-span-4 bg-white border border-violet-100 rounded-2xl p-5 shadow-xs space-y-5"
+        >
+          {/* Tabs */}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -1196,7 +1425,7 @@ export function FlowBuilderView({
                   <div className="flex items-start gap-2.5">
                     <InstagramIconBadge size="md" />
                     <div>
-                      <h2 className="text-sm font-bold text-slate-900">Configurar Gatilho</h2>
+                      <h2 className="text-sm font-bold text-slate-900">Editar Gatilho</h2>
                       <p className="mt-0.5 text-xs text-slate-500 leading-relaxed">
                         {TRIGGER_META[triggerType].hint}
                       </p>
@@ -1250,7 +1479,6 @@ export function FlowBuilderView({
                     </select>
                   </div>
 
-                  {/* Botão de Popup de Postagens / Reels */}
                   {triggerType === 'comment_keyword' && (
                     <div className="space-y-2 pt-1">
                       <span className="block text-xs font-semibold text-slate-700">
@@ -1307,7 +1535,7 @@ export function FlowBuilderView({
                         type="text"
                         value={keywordsText}
                         onChange={(e) => setKeywordsText(e.target.value)}
-                        placeholder="ex: quero, link, preço"
+                        placeholder="ex: quero, eu quero, link, preço"
                         className="w-full px-3 py-2.5 text-xs bg-white border border-violet-200 rounded-xl text-slate-900 focus:outline-none focus:border-violet-500"
                       />
                     </div>
@@ -1325,18 +1553,31 @@ export function FlowBuilderView({
                 </>
               ) : selectedStep ? (
                 <>
-                  <div>
-                    <div className="text-xs font-semibold text-violet-700">
-                      {ACTION_META[selectedStep.type].label}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-violet-700">
+                        {ACTION_META[selectedStep.type].label}
+                      </div>
+                      <h2 className="mt-0.5 text-sm font-bold text-slate-900">
+                        Editar bloco selecionado
+                      </h2>
                     </div>
-                    <h2 className="mt-0.5 text-sm font-bold text-slate-900">
-                      Configurar bloco selecionado
-                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveStep(selectedStep.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Remover</span>
+                    </button>
                   </div>
 
                   <div className="space-y-1.5">
-                    <label htmlFor="step-label" className="block text-xs font-semibold text-slate-700">
-                      Rótulo no canvas
+                    <label
+                      htmlFor="step-label"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Título do bloco
                     </label>
                     <input
                       id="step-label"
@@ -1348,14 +1589,17 @@ export function FlowBuilderView({
                     />
                   </div>
 
-                  {(selectedStep.type === 'send_text' ||
+                  {(selectedStep.type === 'reply_comment' ||
+                    selectedStep.type === 'send_text' ||
                     selectedStep.type === 'send_button_link') && (
                     <div className="space-y-1.5">
                       <label
                         htmlFor="step-content"
                         className="block text-xs font-semibold text-slate-700"
                       >
-                        Texto da DM
+                        {selectedStep.type === 'reply_comment'
+                          ? 'Texto da resposta pública no comentário'
+                          : 'Mensagem que será enviada na DM'}
                       </label>
                       <textarea
                         id="step-content"
@@ -1377,7 +1621,7 @@ export function FlowBuilderView({
                           htmlFor="step-btn-label"
                           className="block text-xs font-semibold text-slate-700"
                         >
-                          Texto do botão
+                          Texto do botão (até 20 caracteres na Meta)
                         </label>
                         <input
                           id="step-btn-label"
@@ -1387,6 +1631,7 @@ export function FlowBuilderView({
                             handleUpdateStep(selectedStep.id, { buttonLabel: e.target.value })
                           }
                           maxLength={80}
+                          placeholder="Acessar agora"
                           className="w-full px-3 py-2.5 text-xs bg-white border border-violet-200 rounded-xl text-slate-900 focus:outline-none focus:border-violet-500"
                         />
                       </div>
@@ -1396,7 +1641,7 @@ export function FlowBuilderView({
                           htmlFor="step-btn-url"
                           className="block text-xs font-semibold text-slate-700"
                         >
-                          URL de destino (https://)
+                          Link de destino (https://)
                         </label>
                         <input
                           id="step-btn-url"
@@ -1415,7 +1660,10 @@ export function FlowBuilderView({
 
                   {selectedStep.type === 'save_crm' && (
                     <div className="space-y-1.5">
-                      <label htmlFor="step-tag" className="block text-xs font-semibold text-slate-700">
+                      <label
+                        htmlFor="step-tag"
+                        className="block text-xs font-semibold text-slate-700"
+                      >
                         Tag para aplicar ao lead
                       </label>
                       <input
@@ -1488,7 +1736,7 @@ export function FlowBuilderView({
                           }
                           rows={3}
                           maxLength={400}
-                          placeholder="Ex: O cliente acabou de comentar no Reel pedindo o link da plataforma."
+                          placeholder="Ex: O cliente comentou no Reel pedindo o link da plataforma."
                           className="w-full px-3 py-2.5 text-xs bg-white border border-violet-200 rounded-xl text-slate-900 focus:outline-none focus:border-violet-500"
                         />
                       </div>
@@ -1608,6 +1856,46 @@ export function FlowBuilderView({
                   </div>
                 </div>
               )}
+
+              {/* Últimas execuções reais recebidas via Webhook da Meta */}
+              {diagnostics && diagnostics.recentExecutions.length > 0 && (
+                <div className="pt-3 border-t border-violet-100 space-y-2">
+                  <div className="text-xs font-bold text-slate-900">
+                    Últimos disparos reais da Meta ({diagnostics.recentExecutions.length})
+                  </div>
+                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                    {diagnostics.recentExecutions.slice(0, 5).map((exec) => (
+                      <div
+                        key={exec.id}
+                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 truncate">
+                            {exec.senderLabel} · {exec.workflowName}
+                          </span>
+                          <span
+                            className={`font-semibold shrink-0 ${
+                              exec.deliveryMode === 'meta_live'
+                                ? 'text-emerald-700'
+                                : exec.deliveryMode === 'meta_error'
+                                  ? 'text-red-600'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            {exec.deliveryMode === 'meta_live'
+                              ? 'Enviado Meta'
+                              : exec.deliveryMode === 'meta_error'
+                                ? 'Erro Meta'
+                                : 'Sem Token'}
+                          </span>
+                        </div>
+                        <div className="text-slate-600 truncate">"{exec.incomingText}"</div>
+                        <div className="text-slate-500">{exec.actionsSummary.join(' · ')}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -1617,7 +1905,7 @@ export function FlowBuilderView({
       <InstagramPostsModal
         open={postsModalOpen}
         onClose={() => setPostsModalOpen(false)}
-        account={selectedAccount ?? accounts[0] ?? null}
+        account={selectedAccount}
         selectedPostId={targetPostId}
         selectedPostPermalink={targetPostPermalink}
         selectedPostCaption={targetPostCaption}

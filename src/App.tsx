@@ -245,6 +245,46 @@ function FluxGramApp() {
     };
   }, [authReady, uid]);
 
+  // Sincroniza fluxos ativos e agentes com o motor real de Webhooks no servidor Express
+  useEffect(() => {
+    if (!authReady || !uid || dataLoading) return;
+
+    const accountMap = new Map(accounts.map((a) => [a.id, a.igBusinessAccountId]));
+    const payloadWorkflows = workflows.map((wf) => ({
+      id: wf.id,
+      instagramAccountId: wf.instagramAccountId,
+      igBusinessAccountId: wf.instagramAccountId
+        ? accountMap.get(wf.instagramAccountId) ?? ''
+        : '',
+      name: wf.name,
+      triggerType: wf.triggerType,
+      triggerKeywords: wf.triggerKeywords,
+      targetPostScope: wf.targetPostScope ?? 'any',
+      targetPostId: wf.targetPostId ?? '',
+      steps: wf.steps,
+      isActive: wf.isActive,
+    }));
+
+    const payloadAgents = agents.map((ag) => ({
+      id: ag.id,
+      name: ag.name,
+      persona: ag.persona,
+      responseStyle: ag.responseStyle,
+      maxReplyLength: ag.maxReplyLength,
+    }));
+
+    void fetch('/api/automation/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workflows: payloadWorkflows,
+        agents: payloadAgents,
+      }),
+    }).catch(() => {
+      // Sincronização silenciosa; diagnóstico mostra status ao vivo
+    });
+  }, [authReady, uid, dataLoading, accounts, workflows, agents]);
+
   async function copySql() {
     try {
       await navigator.clipboard.writeText(SQL_SCHEMA_TEXT);

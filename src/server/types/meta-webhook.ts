@@ -35,10 +35,30 @@ export interface MetaMessagingEvent {
   };
 }
 
+export interface MetaCommentChangeValue {
+  id?: string;
+  text?: string;
+  from?: {
+    id?: string;
+    username?: string;
+  };
+  media?: {
+    id?: string;
+    media_product_type?: string;
+  };
+  parent_id?: string;
+}
+
+export interface MetaWebhookChange {
+  field: string;
+  value?: MetaCommentChangeValue;
+}
+
 export interface MetaWebhookEntry {
   id: string;
   time: number;
   messaging?: MetaMessagingEvent[];
+  changes?: MetaWebhookChange[];
 }
 
 export interface MetaInstagramWebhookPayload {
@@ -51,6 +71,17 @@ export interface NormalizedIncomingDM {
   instagramAccountId: string;
   senderIgsid: string;
   recipientIgsid: string;
+  text: string;
+  receivedAt: string;
+  source: 'live_meta' | 'webhook_lab';
+}
+
+export interface NormalizedIncomingComment {
+  commentId: string;
+  instagramAccountId: string;
+  mediaId: string;
+  senderId: string;
+  senderUsername: string;
   text: string;
   receivedAt: string;
   source: 'live_meta' | 'webhook_lab';
@@ -75,5 +106,7 @@ export interface WebhookAuditEvent {
   signatureValid?: boolean;
   receivedAt: string;
   normalizedMessages: NormalizedIncomingDM[];
+  normalizedComments?: NormalizedIncomingComment[];
+  automationOutcome?: string;
   rawPayload: unknown;
 }

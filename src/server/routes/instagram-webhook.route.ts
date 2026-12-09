@@ -6,6 +6,11 @@ import {
   verifyMetaChallenge,
   verifyMetaSignature,
 } from '../services/instagram-webhook.service.ts';
+import {
+  automationEngine,
+  type SyncedAiAgent,
+  type SyncedWorkflow,
+} from '../services/automation-engine.service.ts';
 import type { MetaInstagramWebhookPayload, WebhookLogStatus } from '../types/meta-webhook.ts';
 
 export interface RawBodyRequest extends Request {
@@ -27,27 +32,42 @@ function getRuntimeAppSecret(): string {
 
 /**
  * Dispatcher assíncrono chamado após responder 200 OK à Meta.
- * Na Etapa 2/3, este gancho consultará os workflows ativos no PostgreSQL e acionará a OpenAI.
+ * Processa comentários em posts/Reels (Private Reply + resposta pública) e DMs usando fluxos ativos.
  */
 async function dispatchIncomingDirectMessages(
   payload: MetaInstagramWebhookPayload,
   source: 'live_meta' | 'webhook_lab',
 ) {
   const extraction = instagramWebhookService.extractDirectMessages(payload, source);
+  const outcomes: string[] = [];
+
+  for (const comment of extraction.comments) {
+    const result = await automationEngine.processIncomingComment(comment);
+    outcomes.push(result);
+  }
+
+  for (const dm of extraction.messages) {
+    const result = await automationEngine.processIncomingDM(dm);
+    outcomes.push(result);
+  }
 
   let status: WebhookLogStatus = 'ignored_non_text';
-  let summary = 'Evento recebido sem mensagens de texto processáveis.';
+  let summary = 'Evento recebido sem mensagens ou comentários processáveis.';
 
-  if (extraction.messages.length > 0) {
+  if (extraction.comments.length > 0) {
+    status = 'processed';
+    const preview = extraction.comments[0].text.slice(0, 72);
+    summary = `${extraction.comments.length} comentário(s) de @${extraction.comments[0].senderUsername}: "${preview}"`;
+  } else if (extraction.messages.length > 0) {
     status = 'processed';
     const preview = extraction.messages[0].text.slice(0, 72);
     summary = `${extraction.messages.length} DM(s) extraída(s) de ${extraction.messages[0].senderIgsid}: "${preview}"`;
   } else if (extraction.ignoredEchoCount > 0) {
     status = 'ignored_echo';
-    summary = 'Mensagem ignorada (is_echo: true) para evitar loop infinito de resposta.';
+    summary = 'Evento ignorado (eco ou comentário próprio) para evitar loop infinito.';
   } else if (extraction.ignoredDuplicateCount > 0) {
     status = 'ignored_duplicate';
-    summary = 'Evento duplicado ignorado via controle de idempotência (mid já processado).';
+    summary = 'Evento duplicado ignorado via controle de idempotência.';
   }
 
   const auditEntry = instagramWebhookService.recordAuditEvent({
@@ -58,6 +78,8 @@ async function dispatchIncomingDirectMessages(
     summary,
     signatureValid: true,
     normalizedMessages: extraction.messages,
+    normalizedComments: extraction.comments,
+    automationOutcome: outcomes.join(' | ') || undefined,
     rawPayload: payload,
   });
 
@@ -295,6 +317,97 @@ export function createInstagramWebhookRouter(): Router {
       responseBody: 'EVENT_RECEIVED',
       event: auditEntry,
     });
+  });
+
+  /**
+   * 4. Sincronização de fluxos ativos e diagnóstico ao vivo do motor de automação
+   */
+  router.post('/automation/sync', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      workflows?: unknown;
+      agents?: unknown;
+    };
+
+    const rawWorkflows = Array.isArray(body.workflows) ? body.workflows : [];
+    const rawAgents = Array.isArray(body.agents) ? body.agents : [];
+
+    const validStepTypes = new Set([
+      'reply_comment',
+      'send_text',
+      'send_button_link',
+      'save_crm',
+      'ai_agent',
+    ]);
+    const validTriggers = new Set([
+      'dm_keyword',
+      'comment_keyword',
+      'first_message',
+      'story_reply',
+    ]);
+
+    const syncedWorkflows: SyncedWorkflow[] = rawWorkflows
+      .slice(0, 30)
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((wf) => ({
+        id: String(wf.id || '').slice(0, 128),
+        instagramAccountId: String(wf.instagramAccountId || '').slice(0, 128),
+        igBusinessAccountId: String(wf.igBusinessAccountId || '').slice(0, 64),
+        name: String(wf.name || 'Fluxo').slice(0, 120),
+        triggerType: validTriggers.has(String(wf.triggerType))
+          ? (wf.triggerType as SyncedWorkflow['triggerType'])
+          : 'comment_keyword',
+        triggerKeywords: Array.isArray(wf.triggerKeywords)
+          ? wf.triggerKeywords
+              .map((k) => String(k || '').trim().slice(0, 60))
+              .filter(Boolean)
+              .slice(0, 10)
+          : [],
+        targetPostScope: wf.targetPostScope === 'specific' ? 'specific' : 'any',
+        targetPostId: String(wf.targetPostId || '').slice(0, 128),
+        isActive: wf.isActive === true,
+        steps: Array.isArray(wf.steps)
+          ? wf.steps
+              .slice(0, 8)
+              .filter(
+                (s): s is Record<string, unknown> =>
+                  Boolean(s && typeof s === 'object' && validStepTypes.has(String((s as Record<string, unknown>).type))),
+              )
+              .map((s) => ({
+                id: String(s.id || '').slice(0, 64),
+                type: s.type as SyncedWorkflow['steps'][number]['type'],
+                label: String(s.label || '').slice(0, 120),
+                content: String(s.content || '').slice(0, 2000),
+                buttonLabel: String(s.buttonLabel || '').slice(0, 80),
+                buttonUrl: String(s.buttonUrl || '').slice(0, 500),
+                crmTag: String(s.crmTag || '').slice(0, 40),
+                aiAgentId: String(s.aiAgentId || '').slice(0, 128),
+              }))
+          : [],
+      }));
+
+    const syncedAgents: SyncedAiAgent[] = rawAgents
+      .slice(0, 25)
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((ag) => ({
+        id: String(ag.id || '').slice(0, 128),
+        name: String(ag.name || 'Agente de IA').slice(0, 120),
+        persona: String(ag.persona || '').slice(0, 4000),
+        responseStyle:
+          ag.responseStyle === 'precise' || ag.responseStyle === 'creative'
+            ? ag.responseStyle
+            : 'balanced',
+        maxReplyLength:
+          ag.maxReplyLength === 'medium' || ag.maxReplyLength === 'detailed'
+            ? ag.maxReplyLength
+            : 'short',
+      }));
+
+    automationEngine.syncState(syncedWorkflows, syncedAgents);
+    res.json({ ok: true, diagnostics: automationEngine.getDiagnostics() });
+  });
+
+  router.get('/automation/diagnostics', (_req: Request, res: Response) => {
+    res.json(automationEngine.getDiagnostics());
   });
 
   return router;

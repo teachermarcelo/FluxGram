@@ -48,7 +48,7 @@ service cloud.firestore {
         && steps[0].keys().hasAll(['id', 'type', 'label', 'content', 'buttonLabel', 'buttonUrl', 'crmTag', 'aiAgentId'])
         && steps[0].keys().hasOnly(['id', 'type', 'label', 'content', 'buttonLabel', 'buttonUrl', 'crmTag', 'aiAgentId'])
         && steps[0].id is string && steps[0].id.size() >= 1 && steps[0].id.size() <= 64
-        && steps[0].type is string && steps[0].type in ['send_text', 'send_button_link', 'save_crm', 'ai_agent']
+        && steps[0].type is string && steps[0].type in ['reply_comment', 'send_text', 'send_button_link', 'save_crm', 'ai_agent']
         && steps[0].label is string && steps[0].label.size() <= 120
         && steps[0].content is string && steps[0].content.size() <= 2000
         && steps[0].buttonLabel is string && steps[0].buttonLabel.size() <= 80

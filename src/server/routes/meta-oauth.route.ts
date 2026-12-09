@@ -64,9 +64,27 @@ function decryptAccessToken(record: EncryptedTokenRecord): string {
   return decrypted.toString('utf8');
 }
 
-function getGraphApiVersion(): string {
+export function getMetaGraphVersion(): string {
   const version = process.env.META_GRAPH_API_VERSION?.trim() || 'v21.0';
   return /^v\d+\.\d+$/.test(version) ? version : 'v21.0';
+}
+
+export function getServerAccessTokenForIg(igBusinessAccountId: string): string | null {
+  const record = encryptedTokensByIgId.get(igBusinessAccountId);
+  if (!record) return null;
+  try {
+    return decryptAccessToken(record);
+  } catch {
+    return null;
+  }
+}
+
+export function getActiveTokenIgAccountIds(): string[] {
+  return Array.from(encryptedTokensByIgId.keys());
+}
+
+function getGraphApiVersion(): string {
+  return getMetaGraphVersion();
 }
 
 function getBaseAppUrl(): string {
@@ -305,6 +323,20 @@ export function createMetaOAuthRouter(): Router {
           displayName: displayName || cleanUsername,
           metaPageId,
           loginConfigId,
+        });
+
+        // Assina automaticamente webhooks de comentários e mensagens (best-effort)
+        const targetId = metaPageId || igId;
+        const subParams = new URLSearchParams({
+          subscribed_fields: 'comments,messages',
+          access_token: accessToken,
+        });
+        void fetch(`https://graph.facebook.com/${version}/${targetId}/subscribed_apps`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: subParams.toString(),
+        }).catch(() => {
+          // Alguns perfis exigem assinatura manual no painel Meta Developers
         });
       };
 
