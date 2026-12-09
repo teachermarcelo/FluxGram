@@ -555,5 +555,161 @@ export function createMetaOAuthRouter(): Router {
     }
   });
 
+  // Publica uma foto ou Reel diretamente na conta conectada via Meta Graph API (2 etapas: container + publish)
+  router.post('/instagram/publish', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      igBusinessAccountId?: unknown;
+      mediaType?: unknown;
+      mediaUrl?: unknown;
+      caption?: unknown;
+    };
+
+    const rawIgId =
+      typeof body.igBusinessAccountId === 'string' ? body.igBusinessAccountId.trim() : '';
+    const mediaType = body.mediaType === 'REELS' ? 'REELS' : 'IMAGE';
+    const rawMediaUrl = typeof body.mediaUrl === 'string' ? body.mediaUrl.trim() : '';
+    const caption = typeof body.caption === 'string' ? body.caption.trim().slice(0, 2200) : '';
+
+    if (!rawIgId || !/^[a-zA-Z0-9_-]{1,64}$/.test(rawIgId)) {
+      res.status(400).json({ error: 'Conta do Instagram inválida.' });
+      return;
+    }
+
+    if (!rawMediaUrl) {
+      res.status(400).json({ error: 'Informe a URL pública (https://) da imagem ou vídeo.' });
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawMediaUrl);
+    } catch {
+      res.status(400).json({ error: 'URL de mídia inválida. Use um link completo começando com https://.' });
+      return;
+    }
+
+    const host = parsedUrl.hostname.toLowerCase();
+    const isBlockedHost =
+      parsedUrl.protocol !== 'https:' ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host === '::1' ||
+      host === '0.0.0.0';
+
+    if (isBlockedHost) {
+      res.status(400).json({
+        error: 'Use uma URL pública HTTPS acessível pela Meta para publicar no Instagram.',
+      });
+      return;
+    }
+
+    const encrypted = encryptedTokensByIgId.get(rawIgId);
+    if (!encrypted) {
+      res.json({
+        mode: 'sandbox_draft',
+        post: {
+          id: `draft_${Date.now()}`,
+          caption: caption || 'Nova publicação criada no FluxGram',
+          mediaType,
+          thumbnailUrl: mediaType === 'IMAGE' ? parsedUrl.toString() : '',
+          permalink: parsedUrl.toString(),
+          timestamp: new Date().toISOString(),
+        },
+        message:
+          'Post salvo como rascunho vinculado à automação (modo Sandbox). Para publicar no feed real do Instagram, conecte sua conta via OAuth da Meta com permissão instagram_content_publish.',
+      });
+      return;
+    }
+
+    try {
+      const accessToken = decryptAccessToken(encrypted);
+      const version = getGraphApiVersion();
+
+      const createPayload = new URLSearchParams({
+        caption,
+        access_token: accessToken,
+      });
+
+      if (mediaType === 'REELS') {
+        createPayload.set('media_type', 'REELS');
+        createPayload.set('video_url', parsedUrl.toString());
+      } else {
+        createPayload.set('image_url', parsedUrl.toString());
+      }
+
+      const containerResp = await fetch(
+        `https://graph.facebook.com/${version}/${rawIgId}/media`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: createPayload.toString(),
+        },
+      );
+      const containerData = (await containerResp.json()) as {
+        id?: string;
+        error?: { message?: string };
+      };
+
+      if (!containerResp.ok || !containerData.id) {
+        res.status(502).json({
+          error:
+            containerData.error?.message ||
+            'A Meta recusou a criação da mídia. Verifique se a permissão instagram_content_publish está ativa e se o link é direto para imagem JPG/PNG ou vídeo MP4.',
+        });
+        return;
+      }
+
+      const publishPayload = new URLSearchParams({
+        creation_id: containerData.id,
+        access_token: accessToken,
+      });
+
+      const publishResp = await fetch(
+        `https://graph.facebook.com/${version}/${rawIgId}/media_publish`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: publishPayload.toString(),
+        },
+      );
+      const publishData = (await publishResp.json()) as {
+        id?: string;
+        error?: { message?: string };
+      };
+
+      if (!publishResp.ok || !publishData.id) {
+        res.status(502).json({
+          error:
+            publishData.error?.message ||
+            'Mídia enviada para a Meta, mas falhou ao publicar no feed (para Reels, aguarde alguns segundos se o vídeo for grande).',
+        });
+        return;
+      }
+
+      res.json({
+        mode: 'meta_live',
+        post: {
+          id: publishData.id,
+          caption: caption || 'Publicação criada via FluxGram',
+          mediaType,
+          thumbnailUrl: mediaType === 'IMAGE' ? parsedUrl.toString() : '',
+          permalink: '',
+          timestamp: new Date().toISOString(),
+        },
+        message: 'Post publicado no Instagram e vinculado automaticamente ao fluxo!',
+      });
+    } catch (error) {
+      console.error('Instagram publish error:', error);
+      res.status(500).json({
+        error: 'Erro ao tentar publicar a postagem na API da Meta.',
+      });
+    }
+  });
+
   return router;
 }

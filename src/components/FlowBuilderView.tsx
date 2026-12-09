@@ -13,14 +13,13 @@ import {
   Minus,
   Play,
   Plus,
-  RefreshCw,
   Send,
   SlidersHorizontal,
   Tag,
   Trash2,
   Users,
-  Video,
 } from 'lucide-react';
+import { InstagramPostsModal } from './InstagramPostsModal.tsx';
 import type { InstagramAccountRecord } from '../lib/fluxgram-repository.ts';
 import {
   deleteWorkflow,
@@ -46,15 +45,6 @@ interface FlowBuilderViewProps {
 }
 
 type InspectorTab = 'properties' | 'simulator';
-
-interface InstagramMediaPost {
-  id: string;
-  caption: string;
-  mediaType: string;
-  thumbnailUrl: string;
-  permalink: string;
-  timestamp: string;
-}
 
 interface SimulationLogEntry {
   nodeTitle: string;
@@ -228,13 +218,8 @@ export function FlowBuilderView({
   ]);
   const [flowActive, setFlowActive] = useState(true);
 
-  // Instagram Posts / Reels picker state
-  const [accountPosts, setAccountPosts] = useState<InstagramMediaPost[]>([]);
-  const [loadingPosts, setLoadingPosts] = useState(false);
-  const [postsSource, setPostsSource] = useState<'idle' | 'meta_live' | 'no_token' | 'error'>(
-    'idle',
-  );
-  const [postsMessage, setPostsMessage] = useState<string | null>(null);
+  // Popup de postagens e publicação direta
+  const [postsModalOpen, setPostsModalOpen] = useState(false);
 
   // Selection, zoom & inspector tabs
   const [selectedNodeId, setSelectedNodeId] = useState<'trigger' | string>('trigger');
@@ -341,60 +326,24 @@ export function FlowBuilderView({
     }
   }
 
-  async function handleFetchAccountPosts() {
-    const targetAccount =
-      accounts.find((a) => a.id === instagramAccountId) ?? accounts[0] ?? null;
-
-    if (!targetAccount) {
-      setPostsSource('error');
-      setPostsMessage('Conecte uma conta do Instagram primeiro em Conexão Instagram.');
-      return;
-    }
-
-    setLoadingPosts(true);
-    setPostsMessage(null);
-    try {
-      const resp = await fetch(
-        `/api/instagram/media?igBusinessAccountId=${encodeURIComponent(targetAccount.igBusinessAccountId)}`,
-      );
-      const data = (await resp.json()) as {
-        source?: 'meta_live' | 'no_token' | 'error';
-        posts?: InstagramMediaPost[];
-        message?: string;
-        error?: string;
-      };
-
-      if (data.source === 'meta_live' && Array.isArray(data.posts)) {
-        setAccountPosts(data.posts);
-        setPostsSource('meta_live');
-        if (data.posts.length === 0) {
-          setPostsMessage('Nenhuma postagem encontrada nessa conta do Instagram.');
-        }
-      } else if (data.source === 'no_token') {
-        setAccountPosts([]);
-        setPostsSource('no_token');
-        setPostsMessage(
-          data.message ||
-            'Reconecte via OAuth da Meta para carregar suas postagens automaticamente ou cole o link do post/Reel abaixo.',
-        );
-      } else {
-        setAccountPosts([]);
-        setPostsSource('error');
-        setPostsMessage(data.error || 'Não foi possível buscar as postagens da conta.');
-      }
-    } catch {
-      setPostsSource('error');
-      setPostsMessage('Erro de comunicação ao buscar as postagens da conta.');
-    } finally {
-      setLoadingPosts(false);
-    }
+  function handleSelectAnyPost() {
+    setTargetPostScope('any');
+    setTargetPostId('');
+    setTargetPostCaption('');
+    setTargetPostPermalink('');
   }
 
-  function handleSelectPost(post: InstagramMediaPost) {
+  function handleSelectSpecificPost(post: { id: string; caption: string; permalink: string }) {
+    setTriggerType('comment_keyword');
+    setSimEventType('comment_keyword');
     setTargetPostScope('specific');
     setTargetPostId(post.id);
     setTargetPostCaption(post.caption);
     setTargetPostPermalink(post.permalink);
+    setNotice({
+      kind: 'success',
+      text: `Postagem vinculada ao gatilho: "${post.caption.slice(0, 60)}"`,
+    });
   }
 
   function handleAddStep(type: StepActionType) {
@@ -598,9 +547,9 @@ export function FlowBuilderView({
 
   return (
     <div className="space-y-4">
-      {/* Barra superior do Flow Builder (Modelos + Novo Fluxo) */}
+      {/* Barra superior do Flow Builder (Modelos + Abrir Postagens + Novo Fluxo) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs text-slate-500">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
           {selectedAccount ? (
             <span>
               Conta alvo:{' '}
@@ -619,7 +568,16 @@ export function FlowBuilderView({
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setPostsModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-violet-800 bg-white border border-violet-200 rounded-xl shadow-xs hover:bg-violet-50 hover:border-violet-400 transition-colors whitespace-nowrap"
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-pink-500" />
+            <span>Ver / Criar Postagem</span>
+          </button>
+
           <select
             aria-label="Escolher modelo pronto"
             value={templateKey}
@@ -642,6 +600,77 @@ export function FlowBuilderView({
             <span>Novo Fluxo</span>
           </button>
         </div>
+      </div>
+
+      {/* Guia interativo em 4 passos clicáveis */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <button
+          type="button"
+          onClick={() =>
+            accounts.length > 0
+              ? (setSelectedNodeId('trigger'), setInspectorTab('properties'))
+              : onNavigateToConnect()
+          }
+          className="text-left px-3.5 py-2.5 bg-white border border-violet-100 hover:border-violet-300 rounded-xl transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-violet-700">
+            <span>1. Conta conectada</span>
+            {accounts.length > 0 && <Check className="w-3.5 h-3.5 text-emerald-600" />}
+          </div>
+          <div className="mt-0.5 text-xs text-slate-600 truncate">
+            {selectedAccount
+              ? `@${selectedAccount.username}`
+              : accounts[0]
+                ? `@${accounts[0].username}`
+                : 'Clique para conectar'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setPostsModalOpen(true)}
+          className="text-left px-3.5 py-2.5 bg-white border border-pink-200 hover:border-pink-400 rounded-xl transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-pink-600">
+            <span>2. Escolher ou criar Post</span>
+            {targetPostScope === 'specific' && targetPostId && (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            )}
+          </div>
+          <div className="mt-0.5 text-xs text-slate-600 truncate">
+            {targetPostScope === 'specific'
+              ? targetPostCaption || 'Post específico'
+              : 'Abrir popup de postagens'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const dmStep =
+              steps.find((s) => s.type === 'send_button_link' || s.type === 'send_text') ??
+              steps[0];
+            if (dmStep) setSelectedNodeId(dmStep.id);
+            setInspectorTab('properties');
+          }}
+          className="text-left px-3.5 py-2.5 bg-white border border-violet-100 hover:border-violet-300 rounded-xl transition-colors"
+        >
+          <div className="text-[11px] font-bold text-blue-600">3. Configurar DM e Link</div>
+          <div className="mt-0.5 text-xs text-slate-600 truncate">
+            Editar texto e botão da oferta
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setInspectorTab('simulator')}
+          className="text-left px-3.5 py-2.5 bg-white border border-violet-100 hover:border-violet-300 rounded-xl transition-colors"
+        >
+          <div className="text-[11px] font-bold text-emerald-700">4. Salvar e Testar</div>
+          <div className="mt-0.5 text-xs text-slate-600 truncate">
+            Simular comentário + IA ao vivo
+          </div>
+        </button>
       </div>
 
       {notice && (
@@ -1184,12 +1213,7 @@ export function FlowBuilderView({
                     <select
                       id="flow-account"
                       value={instagramAccountId}
-                      onChange={(e) => {
-                        setInstagramAccountId(e.target.value);
-                        setAccountPosts([]);
-                        setPostsSource('idle');
-                        setPostsMessage(null);
-                      }}
+                      onChange={(e) => setInstagramAccountId(e.target.value)}
                       className="w-full px-3 py-2.5 text-xs bg-white border border-violet-200 rounded-xl text-slate-900 focus:outline-none focus:border-violet-500"
                     >
                       <option value="">Todas as contas conectadas</option>
@@ -1226,158 +1250,47 @@ export function FlowBuilderView({
                     </select>
                   </div>
 
-                  {/* Seletor de Postagens / Reels da Conta */}
+                  {/* Botão de Popup de Postagens / Reels */}
                   {triggerType === 'comment_keyword' && (
-                    <div className="space-y-2.5 pt-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-700">
-                          Postagem / Reel alvo
-                        </span>
-                        {targetPostScope === 'specific' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleFetchAccountPosts()}
-                            disabled={loadingPosts}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-700 hover:text-violet-900 disabled:opacity-50"
-                          >
-                            <RefreshCw
-                              className={`w-3 h-3 ${loadingPosts ? 'animate-spin' : ''}`}
-                            />
-                            <span>
-                              {loadingPosts ? 'Buscando...' : 'Carregar posts da conta'}
-                            </span>
-                          </button>
-                        )}
-                      </div>
+                    <div className="space-y-2 pt-1">
+                      <span className="block text-xs font-semibold text-slate-700">
+                        Postagem / Reel alvo
+                      </span>
 
-                      <div className="grid grid-cols-2 gap-1.5 p-1 bg-violet-50/70 rounded-xl border border-violet-100">
-                        <button
-                          type="button"
-                          onClick={() => setTargetPostScope('any')}
-                          className={`py-1.5 px-2 text-[11px] font-semibold rounded-lg transition-colors ${
-                            targetPostScope === 'any'
-                              ? 'bg-white text-violet-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          Qualquer post / Reel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTargetPostScope('specific');
-                            if (postsSource === 'idle' && accounts.length > 0) {
-                              void handleFetchAccountPosts();
-                            }
-                          }}
-                          className={`py-1.5 px-2 text-[11px] font-semibold rounded-lg transition-colors ${
-                            targetPostScope === 'specific'
-                              ? 'bg-white text-violet-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          Post específico
-                        </button>
-                      </div>
-
-                      {targetPostScope === 'specific' && (
-                        <div className="space-y-2.5">
-                          {accountPosts.length > 0 && (
-                            <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-0.5">
-                              {accountPosts.map((post) => {
-                                const isChosen = targetPostId === post.id;
-                                return (
-                                  <button
-                                    key={post.id}
-                                    type="button"
-                                    onClick={() => handleSelectPost(post)}
-                                    className={`text-left rounded-xl overflow-hidden border-2 transition-all bg-white ${
-                                      isChosen
-                                        ? 'border-pink-500 ring-2 ring-pink-500/15'
-                                        : 'border-violet-100 hover:border-violet-300'
-                                    }`}
-                                  >
-                                    <div className="relative h-20 bg-gradient-to-br from-violet-100 via-fuchsia-50 to-pink-100 overflow-hidden">
-                                      {post.thumbnailUrl ? (
-                                        <img
-                                          src={post.thumbnailUrl}
-                                          alt={post.caption}
-                                          referrerPolicy="no-referrer"
-                                          className="w-full h-full object-cover"
-                                        />
-                                      ) : (
-                                        <div className="w-full h-full flex items-center justify-center text-violet-400">
-                                          {post.mediaType === 'VIDEO' ? (
-                                            <Video className="w-5 h-5" />
-                                          ) : (
-                                            <ImageIcon className="w-5 h-5" />
-                                          )}
-                                        </div>
-                                      )}
-                                      {isChosen && (
-                                        <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-pink-500 text-white flex items-center justify-center">
-                                          <Check className="w-3 h-3" />
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="p-2">
-                                      <div className="text-[11px] font-medium text-slate-800 line-clamp-2 leading-snug">
-                                        {post.caption}
-                                      </div>
-                                    </div>
-                                  </button>
-                                );
-                              })}
+                      <div className="p-3 rounded-xl bg-violet-50/70 border border-violet-100 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">
+                              {targetPostScope === 'specific'
+                                ? targetPostCaption || 'Post específico selecionado'
+                                : 'Qualquer post ou Reel da conta'}
                             </div>
-                          )}
-
-                          {postsMessage && (
-                            <div className="p-2.5 rounded-xl bg-violet-50/70 border border-violet-100 text-[11px] text-slate-600 leading-relaxed">
-                              {postsMessage}
-                            </div>
-                          )}
-
-                          <div className="space-y-1.5">
-                            <label
-                              htmlFor="target-post-url"
-                              className="block text-[11px] font-medium text-slate-600"
-                            >
-                              Ou cole o link do Post / Reel do Instagram
-                            </label>
-                            <input
-                              id="target-post-url"
-                              type="url"
-                              value={targetPostPermalink}
-                              onChange={(e) => {
-                                setTargetPostPermalink(e.target.value);
-                                if (!targetPostId && e.target.value.trim()) {
-                                  setTargetPostId(`url_${Date.now()}`);
-                                }
-                              }}
-                              placeholder="https://www.instagram.com/reel/..."
-                              className="w-full px-3 py-2 text-xs font-mono bg-white border border-violet-200 rounded-xl text-slate-900 focus:outline-none focus:border-violet-500"
-                            />
+                            {targetPostScope === 'specific' && targetPostPermalink && (
+                              <div className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
+                                {targetPostPermalink}
+                              </div>
+                            )}
                           </div>
-
-                          <div className="space-y-1">
-                            <label
-                              htmlFor="target-post-label"
-                              className="block text-[11px] font-medium text-slate-600"
+                          {targetPostScope === 'specific' && (
+                            <button
+                              type="button"
+                              onClick={handleSelectAnyPost}
+                              className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 shrink-0"
                             >
-                              Identificação da postagem (opcional)
-                            </label>
-                            <input
-                              id="target-post-label"
-                              type="text"
-                              value={targetPostCaption}
-                              onChange={(e) => setTargetPostCaption(e.target.value)}
-                              placeholder="Ex: Reel Plataforma de Inglês"
-                              maxLength={200}
-                              className="w-full px-3 py-2 text-xs bg-white border border-violet-200 rounded-xl text-slate-900 focus:outline-none focus:border-violet-500"
-                            />
-                          </div>
+                              Limpar
+                            </button>
+                          )}
                         </div>
-                      )}
+
+                        <button
+                          type="button"
+                          onClick={() => setPostsModalOpen(true)}
+                          className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold text-violet-900 bg-white border border-violet-200 rounded-xl hover:border-pink-400 hover:text-pink-700 transition-colors"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5 text-pink-500" />
+                          <span>Abrir Popup de Postagens / Criar Post</span>
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -1699,6 +1612,19 @@ export function FlowBuilderView({
           )}
         </section>
       </div>
+
+      {/* Popup Visual de Postagens e Publicação Direta */}
+      <InstagramPostsModal
+        open={postsModalOpen}
+        onClose={() => setPostsModalOpen(false)}
+        account={selectedAccount ?? accounts[0] ?? null}
+        selectedPostId={targetPostId}
+        selectedPostPermalink={targetPostPermalink}
+        selectedPostCaption={targetPostCaption}
+        onSelectAnyPost={handleSelectAnyPost}
+        onSelectSpecificPost={handleSelectSpecificPost}
+        onNavigateToConnect={onNavigateToConnect}
+      />
     </div>
   );
 }
