@@ -141,10 +141,12 @@ export function PostHookWizardModal({
   const [posts, setPosts] = useState<InstagramMediaPost[]>([]);
   const [loadingPosts, setLoadingPosts] = useState(false);
   const [postsLoaded, setPostsLoaded] = useState(false);
+  const [postsNotice, setPostsNotice] = useState<string | null>(null);
 
   const [stories, setStories] = useState<InstagramMediaPost[]>([]);
   const [loadingStories, setLoadingStories] = useState(false);
   const [storiesLoaded, setStoriesLoaded] = useState(false);
+  const [storiesNotice, setStoriesNotice] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -207,6 +209,7 @@ export function PostHookWizardModal({
 
   async function loadPosts(igBusinessAccountId: string) {
     setLoadingPosts(true);
+    setPostsNotice(null);
     try {
       const resp = await fetch(
         `/api/instagram/media?igBusinessAccountId=${encodeURIComponent(igBusinessAccountId)}`,
@@ -214,15 +217,20 @@ export function PostHookWizardModal({
       const data = (await resp.json()) as {
         source?: string;
         posts?: InstagramMediaPost[];
+        error?: string;
+        message?: string;
       };
       if (data.source === 'meta_live' && Array.isArray(data.posts)) {
         setPosts(data.posts);
+        setPostsNotice(null);
       } else {
         setPosts([]);
+        setPostsNotice(data.error || data.message || null);
       }
       setPostsLoaded(true);
     } catch {
       setPosts([]);
+      setPostsNotice('Não foi possível consultar as postagens da conta agora.');
     } finally {
       setLoadingPosts(false);
     }
@@ -230,6 +238,7 @@ export function PostHookWizardModal({
 
   async function loadStories(igBusinessAccountId: string) {
     setLoadingStories(true);
+    setStoriesNotice(null);
     try {
       const resp = await fetch(
         `/api/instagram/stories?igBusinessAccountId=${encodeURIComponent(igBusinessAccountId)}`,
@@ -237,15 +246,20 @@ export function PostHookWizardModal({
       const data = (await resp.json()) as {
         source?: string;
         stories?: InstagramMediaPost[];
+        error?: string;
+        message?: string;
       };
       if (data.source === 'meta_live' && Array.isArray(data.stories)) {
         setStories(data.stories);
+        setStoriesNotice(null);
       } else {
         setStories([]);
+        setStoriesNotice(data.error || data.message || null);
       }
       setStoriesLoaded(true);
     } catch {
       setStories([]);
+      setStoriesNotice('Não foi possível consultar os Stories ativos agora.');
     } finally {
       setLoadingStories(false);
     }
@@ -705,10 +719,12 @@ export function PostHookWizardModal({
                     })}
                   </div>
                 ) : (
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">
                     {isStory
-                      ? 'Nenhum Story ativo encontrado agora (ou token ainda não salvo no servidor). Recomendamos selecionar "Todos os Stories" acima!'
-                      : 'Galeria ao vivo não disponível nesta sessão — cole o link do post/Reel abaixo (ou escolha "Qualquer post" com uma palavra-chave exclusiva!).'}
+                      ? storiesNotice ||
+                        'Nenhum Story ativo encontrado agora (ou token ainda não salvo no servidor). Recomendamos selecionar "Todos os Stories" acima!'
+                      : postsNotice ||
+                        'Galeria ao vivo não disponível nesta sessão — cole o link do post/Reel abaixo (ou escolha "Qualquer post" com uma palavra-chave exclusiva!).'}
                   </p>
                 )}
 

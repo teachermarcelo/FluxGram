@@ -69,11 +69,24 @@ export function getMetaGraphVersion(): string {
   return /^v\d+\.\d+$/.test(version) ? version : 'v21.0';
 }
 
+function isPlausibleMetaAccessToken(value: string): boolean {
+  return value.length >= 40 && !/\s/.test(value) && /^(IG|EA)[A-Za-z0-9|._-]+$/.test(value);
+}
+
 function readEnvInstagramToken(): string | null {
   const raw = process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim();
   if (!raw) return null;
   const cleaned = raw.replace(/^["']+|["']+$/g, '').trim();
-  return cleaned || null;
+  if (!cleaned || !isPlausibleMetaAccessToken(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function hasMalformedEnvInstagramToken(): boolean {
+  const raw = process.env.META_INSTAGRAM_ACCESS_TOKEN?.trim();
+  if (!raw) return false;
+  return !readEnvInstagramToken();
 }
 
 export function getServerAccessTokenForIg(igBusinessAccountId: string): string | null {
@@ -587,11 +600,16 @@ export function createMetaOAuthRouter(): Router {
 
     const accessToken = getServerAccessTokenForIg(rawIgId);
     if (!accessToken) {
+      const malformedEnv = hasMalformedEnvInstagramToken();
       res.json({
-        source: 'no_token',
+        source: malformedEnv ? 'error' : 'no_token',
         posts: [],
-        message:
-          'Token OAuth ao vivo não está em sessão neste servidor. Reconecte via OAuth da Meta ou configure META_INSTAGRAM_ACCESS_TOKEN no servidor para listar seus posts automaticamente.',
+        error: malformedEnv
+          ? 'O valor salvo em META_INSTAGRAM_ACCESS_TOKEN no servidor não é um token válido da Meta (precisa ser o código longo começando com IG... ou EAA..., sem espaços). Atualize ou remova essa variável na Vercel e reconecte via OAuth.'
+          : undefined,
+        message: malformedEnv
+          ? 'O valor salvo em META_INSTAGRAM_ACCESS_TOKEN no servidor não é um token válido da Meta (precisa ser o código longo começando com IG... ou EAA..., sem espaços). Atualize ou remova essa variável na Vercel e reconecte via OAuth.'
+          : 'Token OAuth ao vivo não está em sessão neste servidor. Reconecte via OAuth da Meta ou configure META_INSTAGRAM_ACCESS_TOKEN no servidor para listar seus posts automaticamente.',
       });
       return;
     }
@@ -711,11 +729,13 @@ export function createMetaOAuthRouter(): Router {
 
     const accessToken = getServerAccessTokenForIg(rawIgId);
     if (!accessToken) {
+      const malformedEnv = hasMalformedEnvInstagramToken();
       res.json({
-        source: 'no_token',
+        source: malformedEnv ? 'error' : 'no_token',
         stories: [],
-        message:
-          'Token OAuth/Meta não configurado neste servidor. Use "Todos os Stories" para responder automaticamente a qualquer Story publicado!',
+        message: malformedEnv
+          ? 'O valor salvo em META_INSTAGRAM_ACCESS_TOKEN no servidor está em formato inválido. Atualize com o token longo (IG... / EAA...) da Meta ou remova a variável na Vercel.'
+          : 'Token OAuth/Meta não configurado neste servidor. Use "Todos os Stories" para responder automaticamente a qualquer Story publicado!',
       });
       return;
     }
