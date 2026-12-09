@@ -71,6 +71,7 @@ export interface CreateLeadInput {
   fullName?: string;
   tags?: string[];
   lastMessagePreview: string;
+  messagesSentDelta?: number;
 }
 
 const SAFE_ID_REGEX = /[^a-zA-Z0-9_-]/g;
@@ -266,7 +267,7 @@ export function subscribeLeads(
   onError?: (error: Error) => void,
 ): Unsubscribe {
   const path = 'leads';
-  const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(50));
+  const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(250));
 
   return onSnapshot(
     q,
@@ -331,6 +332,80 @@ export async function createLeadAndIncrementMetrics(
   }
 
   return safeLeadId;
+}
+
+export async function upsertCapturedLeadAndIncrementMetrics(
+  ownerId: string,
+  input: CreateLeadInput,
+): Promise<{ leadId: string; created: boolean }> {
+  const safeScopedId = sanitizeId(input.igScopedId || input.username, 64);
+  const safeLeadId = sanitizeId(`lead_${ownerId.slice(0, 10)}_${safeScopedId}`, 120);
+  const leadPath = `leads/${safeLeadId}`;
+  const leadRef = doc(db, 'leads', safeLeadId);
+  const accountRef = doc(db, 'instagramAccounts', input.instagramAccountId);
+  const incomingTags = sanitizeTags(input.tags);
+  const msgDelta = Math.max(0, Math.min(20, Math.floor(input.messagesSentDelta ?? 0)));
+
+  let created = false;
+
+  try {
+    const existingSnap = await getDoc(leadRef);
+
+    if (!existingSnap.exists()) {
+      await setDoc(leadRef, {
+        ownerId,
+        instagramAccountId: input.instagramAccountId,
+        igScopedId: safeScopedId,
+        username: sanitizeUsername(input.username),
+        fullName: (input.fullName ?? '').trim().slice(0, 120),
+        tags: incomingTags,
+        handoffToHuman: false,
+        status: 'active',
+        lastMessagePreview: input.lastMessagePreview.trim().slice(0, 500) || '(interação)',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      created = true;
+    } else {
+      const existingData = existingSnap.data() as Omit<LeadRecord, 'id'>;
+      if (existingData.status !== 'archived') {
+        const mergedTags = sanitizeTags([...(existingData.tags ?? []), ...incomingTags]);
+        const nextFullName =
+          (input.fullName ?? '').trim().slice(0, 120) || existingData.fullName || '';
+        const nextPreview =
+          input.lastMessagePreview.trim().slice(0, 500) || existingData.lastMessagePreview || '';
+
+        await updateDoc(leadRef, {
+          fullName: nextFullName,
+          tags: mergedTags,
+          lastMessagePreview: nextPreview,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, leadPath);
+  }
+
+  try {
+    if (created) {
+      await updateDoc(accountRef, {
+        leadsCapturedCount: increment(1),
+        activeConversationsCount: increment(1),
+        messagesSentCount: increment(msgDelta),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (msgDelta > 0) {
+      await updateDoc(accountRef, {
+        messagesSentCount: increment(msgDelta),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `instagramAccounts/${input.instagramAccountId}`);
+  }
+
+  return { leadId: safeLeadId, created };
 }
 
 export async function updateLeadState(

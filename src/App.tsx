@@ -31,10 +31,12 @@ import {
   subscribeInstagramAccounts,
   subscribeLeads,
   syncUserProfile,
+  upsertCapturedLeadAndIncrementMetrics,
   type InstagramAccountRecord,
   type LeadRecord,
 } from './lib/fluxgram-repository.ts';
 import {
+  incrementWorkflowExecutions,
   subscribeAiAgents,
   subscribeWorkflows,
   type AiAgentRecord,
@@ -284,6 +286,124 @@ function FluxGramApp() {
       // Sincronização silenciosa; diagnóstico mostra status ao vivo
     });
   }, [authReady, uid, dataLoading, accounts, workflows, agents]);
+
+  // Captura automática de Leads: puxa comentários, Stories e DMs recebidos pelo motor e salva no CRM (Firestore)
+  useEffect(() => {
+    if (!authReady || !uid || dataLoading || accounts.length === 0) return;
+
+    let cancelled = false;
+    let syncing = false;
+    const storageKey = `fluxgram_synced_lead_events_v1_${uid}`;
+
+    const loadProcessedIds = (): Set<string> => {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+        return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+      } catch {
+        return new Set();
+      }
+    };
+
+    const saveProcessedIds = (set: Set<string>) => {
+      try {
+        const trimmed = Array.from(set).slice(-1000);
+        window.localStorage.setItem(storageKey, JSON.stringify(trimmed));
+      } catch {
+        // Ignora erro de quota do localStorage
+      }
+    };
+
+    const workflowIds = new Set(workflows.map((w) => w.id));
+
+    const pullCapturedLeads = async () => {
+      if (syncing || cancelled) return;
+      syncing = true;
+      try {
+        const resp = await fetch('/api/automation/captured-leads');
+        if (!resp.ok) return;
+        const data = (await resp.json()) as {
+          leads?: Array<{
+            eventId: string;
+            igBusinessAccountId: string;
+            instagramAccountId: string;
+            igScopedId: string;
+            username: string;
+            fullName: string;
+            tags: string[];
+            lastMessagePreview: string;
+            workflowId: string;
+            messagesSentDelta: number;
+          }>;
+        };
+
+        const incoming = Array.isArray(data.leads) ? data.leads : [];
+        if (incoming.length === 0 || cancelled) return;
+
+        const processedIds = loadProcessedIds();
+        const ackedIds: string[] = [];
+
+        for (const ev of incoming) {
+          if (cancelled || !ev.eventId) continue;
+          if (processedIds.has(ev.eventId)) {
+            ackedIds.push(ev.eventId);
+            continue;
+          }
+
+          const matchedAccount =
+            accounts.find((a) => a.id === ev.instagramAccountId) ??
+            accounts.find((a) => a.igBusinessAccountId === ev.igBusinessAccountId) ??
+            accounts[0];
+
+          if (!matchedAccount) continue;
+
+          try {
+            await upsertCapturedLeadAndIncrementMetrics(uid, {
+              instagramAccountId: matchedAccount.id,
+              igScopedId: ev.igScopedId || ev.username,
+              username: ev.username,
+              fullName: ev.fullName,
+              tags: ev.tags,
+              lastMessagePreview: ev.lastMessagePreview,
+              messagesSentDelta: ev.messagesSentDelta,
+            });
+
+            if (ev.workflowId && workflowIds.has(ev.workflowId)) {
+              void incrementWorkflowExecutions(ev.workflowId).catch(() => {});
+            }
+
+            processedIds.add(ev.eventId);
+            ackedIds.push(ev.eventId);
+          } catch {
+            // Mantém pendente para próxima tentativa
+          }
+        }
+
+        if (ackedIds.length > 0) {
+          saveProcessedIds(processedIds);
+          void fetch('/api/automation/captured-leads/ack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ eventIds: ackedIds }),
+          }).catch(() => {});
+        }
+      } catch {
+        // Silencioso em falhas transitórias de rede
+      } finally {
+        syncing = false;
+      }
+    };
+
+    void pullCapturedLeads();
+    const timer = window.setInterval(() => {
+      void pullCapturedLeads();
+    }, 12000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authReady, uid, dataLoading, accounts, workflows]);
 
   async function copySql() {
     try {

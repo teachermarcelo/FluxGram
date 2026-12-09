@@ -8,9 +8,11 @@ import {
 } from '../services/instagram-webhook.service.ts';
 import {
   automationEngine,
+  type CapturedLeadEvent,
   type SyncedAiAgent,
   type SyncedWorkflow,
 } from '../services/automation-engine.service.ts';
+import { getMetaGraphVersion, getServerAccessTokenForIg } from './meta-oauth.route.ts';
 import type { MetaInstagramWebhookPayload, WebhookLogStatus } from '../types/meta-webhook.ts';
 
 export interface RawBodyRequest extends Request {
@@ -433,6 +435,155 @@ export function createInstagramWebhookRouter(): Router {
     const proto = req.header('x-forwarded-proto')?.split(',')[0]?.trim() === 'http' ? 'http' : 'https';
     const baseUrl = host && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host) ? `${proto}://${host}` : undefined;
     res.json(automationEngine.getDiagnostics(baseUrl));
+  });
+
+  router.get('/automation/captured-leads', (_req: Request, res: Response) => {
+    res.json({ leads: automationEngine.getCapturedLeads() });
+  });
+
+  router.post('/automation/captured-leads/ack', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { eventIds?: unknown };
+    const eventIds = Array.isArray(body.eventIds)
+      ? body.eventIds.map((id) => String(id || '').trim()).filter(Boolean).slice(0, 200)
+      : [];
+    const removed = automationEngine.ackCapturedLeads(eventIds);
+    res.json({ ok: true, removed });
+  });
+
+  /**
+   * 5. Importação direta de comentários reais dos últimos posts do Instagram como Leads no CRM
+   */
+  router.get('/instagram/recent-commenters', async (req: Request, res: Response) => {
+    const rawIgId =
+      typeof req.query.igBusinessAccountId === 'string'
+        ? req.query.igBusinessAccountId.trim()
+        : '';
+    const ownerUsername =
+      typeof req.query.ownerUsername === 'string'
+        ? req.query.ownerUsername.trim().replace(/^@+/, '').toLowerCase()
+        : '';
+
+    if (!rawIgId || !/^[a-zA-Z0-9_-]{1,64}$/.test(rawIgId)) {
+      res.status(400).json({ error: 'igBusinessAccountId inválido.' });
+      return;
+    }
+
+    const accessToken = getServerAccessTokenForIg(rawIgId);
+    if (!accessToken) {
+      res.json({
+        source: 'no_token',
+        postsScanned: 0,
+        leads: [],
+        message:
+          'Token OAuth da Meta não encontrado neste servidor. Conecte via OAuth ou salve META_INSTAGRAM_ACCESS_TOKEN nas variáveis da Vercel.',
+      });
+      return;
+    }
+
+    try {
+      const version = getMetaGraphVersion();
+      const isIgToken = accessToken.startsWith('IG');
+      const primaryHost = isIgToken ? 'https://graph.instagram.com' : 'https://graph.facebook.com';
+      const fallbackHost = isIgToken ? 'https://graph.facebook.com' : 'https://graph.instagram.com';
+
+      const fetchPosts = async (host: string, node: string) => {
+        const url = new URL(`${host}/${version}/${node}/media`);
+        url.searchParams.set('fields', 'id,caption,timestamp');
+        url.searchParams.set('limit', '10');
+        url.searchParams.set('access_token', accessToken);
+        const resp = await fetch(url.toString());
+        if (!resp.ok) return null;
+        const json = (await resp.json()) as {
+          data?: Array<{ id?: string; caption?: string; timestamp?: string }>;
+        };
+        return { host, posts: json.data ?? [] };
+      };
+
+      let mediaResult = await fetchPosts(primaryHost, isIgToken ? 'me' : rawIgId);
+      if (!mediaResult) {
+        mediaResult = await fetchPosts(fallbackHost, isIgToken ? rawIgId : 'me');
+      }
+
+      if (!mediaResult) {
+        res.json({
+          source: 'meta_error',
+          postsScanned: 0,
+          leads: [],
+          message:
+            'A Meta não retornou as postagens recentes. Verifique se o token possui permissão instagram_manage_comments.',
+        });
+        return;
+      }
+
+      const activeHost = mediaResult.host;
+      const posts = mediaResult.posts.filter((p): p is { id: string; caption?: string } =>
+        Boolean(p.id),
+      );
+
+      const commentBatches = await Promise.allSettled(
+        posts.map(async (post) => {
+          const url = new URL(`${activeHost}/${version}/${post.id}/comments`);
+          url.searchParams.set('fields', 'id,text,username,from,timestamp');
+          url.searchParams.set('limit', '25');
+          url.searchParams.set('access_token', accessToken);
+          const resp = await fetch(url.toString());
+          if (!resp.ok) return [];
+          const json = (await resp.json()) as {
+            data?: Array<{
+              id?: string;
+              text?: string;
+              username?: string;
+              from?: { id?: string; username?: string };
+              timestamp?: string;
+            }>;
+          };
+          return (json.data ?? []).map((c) => ({ postId: post.id, comment: c }));
+        }),
+      );
+
+      const collected: CapturedLeadEvent[] = [];
+      for (const batch of commentBatches) {
+        if (batch.status !== 'fulfilled') continue;
+        for (const { postId, comment } of batch.value) {
+          const commentId = String(comment.id || '').trim();
+          const text = String(comment.text || '').trim();
+          const username = String(comment.username || comment.from?.username || '')
+            .trim()
+            .replace(/^@+/, '');
+          const senderId = String(comment.from?.id || username || commentId).trim();
+
+          if (!commentId || !username) continue;
+          if (ownerUsername && username.toLowerCase() === ownerUsername) continue;
+          if (senderId === rawIgId) continue;
+
+          const tags = automationEngine.getSuggestedTagsForComment(rawIgId, postId, text);
+          collected.push({
+            eventId: `ig_cmt_${commentId}`,
+            igBusinessAccountId: rawIgId,
+            instagramAccountId: '',
+            igScopedId: senderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+            username,
+            fullName: '',
+            tags,
+            lastMessagePreview: `[Post] ${text || '(comentário)'}`.slice(0, 500),
+            channel: 'comment',
+            workflowId: '',
+            workflowName: 'Comentário importado',
+            messagesSentDelta: 0,
+            capturedAt: comment.timestamp || new Date().toISOString(),
+          });
+        }
+      }
+
+      res.json({
+        source: 'meta_live',
+        postsScanned: posts.length,
+        leads: collected,
+      });
+    } catch (error) {
+      console.error('Erro ao sincronizar comentários do Instagram:', error);
+      res.status(500).json({ error: 'Erro ao buscar comentários recentes na API da Meta.' });
+    }
   });
 
   return router;
