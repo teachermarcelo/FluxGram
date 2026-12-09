@@ -9,6 +9,7 @@ import {
 } from './src/server/routes/instagram-webhook.route.ts';
 import { createMetaOAuthRouter } from './src/server/routes/meta-oauth.route.ts';
 import { createAiAgentRouter } from './src/server/routes/ai-agent.route.ts';
+import { createLegalPagesRouter } from './src/server/routes/legal-pages.route.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +27,9 @@ async function startServer() {
       },
     }),
   );
+
+  // Páginas públicas exigidas pela Meta (Política de Privacidade e Exclusão de Dados)
+  app.use(createLegalPagesRouter());
 
   // Rotas da API (Webhook do Instagram + OAuth Meta + Agente de IA + Laboratório)
   app.use('/api', createInstagramWebhookRouter());
