@@ -23,17 +23,27 @@ interface EncryptedTokenRecord {
 
 const STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 200;
+const META_VAULT_COOKIE_NAME = 'fg_meta_vault';
+const LONG_LIVED_TOKEN_MAX_AGE_SECONDS = 60 * 24 * 60 * 60; // 60 dias
+const MAX_VAULT_COOKIE_BYTES = 8192;
 
 const pendingStates = new Map<string, PendingOAuthState>();
 const encryptedTokensByIgId = new Map<string, EncryptedTokenRecord>();
+const tokenExpiryByIgId = new Map<string, number>();
 
-// Chave efêmera em memória caso TOKEN_ENCRYPTION_KEY ainda não esteja configurada no ambiente
+// Chave efêmera em memória caso nem TOKEN_ENCRYPTION_KEY nem META_APP_SECRET existam no ambiente
 const EPHEMERAL_ENCRYPTION_KEY = crypto.randomBytes(32);
 
 function getEncryptionKey(): Buffer {
   const configured = process.env.TOKEN_ENCRYPTION_KEY?.trim();
   if (configured && /^[a-fA-F0-9]{64}$/.test(configured)) {
     return Buffer.from(configured, 'hex');
+  }
+  // Deriva chave determinística de 32 bytes a partir do META_APP_SECRET do servidor
+  // para que qualquer instância serverless (Vercel) consiga descriptografar o cofre do cookie
+  const appSecret = process.env.META_APP_SECRET?.trim();
+  if (appSecret && appSecret.length >= 16) {
+    return crypto.createHmac('sha256', 'fluxgram-meta-vault-key-v1').update(appSecret).digest();
   }
   return EPHEMERAL_ENCRYPTION_KEY;
 }
@@ -62,6 +72,108 @@ function decryptAccessToken(record: EncryptedTokenRecord): string {
     decipher.final(),
   ]);
   return decrypted.toString('utf8');
+}
+
+interface EncryptedVaultPayload {
+  v: 1;
+  expiresAt: number;
+  tokens: Record<string, string>;
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function encodeVaultCookie(payload: EncryptedVaultPayload): string {
+  const record = encryptAccessToken(JSON.stringify(payload));
+  return `${record.iv}.${record.authTag}.${record.ciphertext}`;
+}
+
+function decodeVaultCookie(rawValue: string): EncryptedVaultPayload | null {
+  if (!rawValue || rawValue.length > MAX_VAULT_COOKIE_BYTES) return null;
+  const parts = rawValue.split('.');
+  if (parts.length !== 3) return null;
+  const [iv, authTag, ciphertext] = parts;
+  if (!/^[a-f0-9]{24}$/i.test(iv) || !/^[a-f0-9]{32}$/i.test(authTag) || !/^[a-f0-9]+$/i.test(ciphertext)) {
+    return null;
+  }
+  try {
+    const json = decryptAccessToken({ iv, authTag, ciphertext, storedAt: '' });
+    const parsed = JSON.parse(json) as Partial<EncryptedVaultPayload>;
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.expiresAt !== 'number' ||
+      parsed.expiresAt < Date.now() ||
+      !parsed.tokens ||
+      typeof parsed.tokens !== 'object'
+    ) {
+      return null;
+    }
+    const cleanTokens: Record<string, string> = {};
+    let count = 0;
+    for (const [igId, tok] of Object.entries(parsed.tokens)) {
+      if (count >= 10) break;
+      if (/^[a-zA-Z0-9_-]{1,64}$/.test(igId) && typeof tok === 'string' && tok.length >= 20) {
+        cleanTokens[igId] = tok;
+        count += 1;
+      }
+    }
+    return { v: 1, expiresAt: parsed.expiresAt, tokens: cleanTokens };
+  } catch {
+    return null;
+  }
+}
+
+function buildVaultSetCookieHeader(encodedValue: string, maxAgeSeconds: number): string {
+  return `${META_VAULT_COOKIE_NAME}=${encodedValue}; Path=/api; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+function isSameOriginMutation(req: Request): boolean {
+  const origin = req.header('origin')?.trim();
+  if (!origin) return true; // Chamadas server-to-server ou same-origin sem header Origin
+  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = (forwardedHost || req.header('host') || '').trim().toLowerCase();
+  if (!host) return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host.toLowerCase() === host;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Middleware leve que restaura automaticamente o token Meta de 60 dias do cookie HttpOnly criptografado
+ * para a memória do servidor em qualquer instância serverless (resolve cold starts na Vercel).
+ */
+export function hydrateMetaTokensMiddleware(
+  req: Request,
+  _res: Response,
+  next: () => void,
+): void {
+  const cookies = parseCookies(req.header('cookie'));
+  const rawVault = cookies[META_VAULT_COOKIE_NAME];
+  if (rawVault) {
+    const vault = decodeVaultCookie(rawVault);
+    if (vault) {
+      for (const [igId, token] of Object.entries(vault.tokens)) {
+        if (!encryptedTokensByIgId.has(igId)) {
+          encryptedTokensByIgId.set(igId, encryptAccessToken(token));
+        }
+        tokenExpiryByIgId.set(igId, vault.expiresAt);
+      }
+    }
+  }
+  next();
 }
 
 export function getMetaGraphVersion(): string {
@@ -244,6 +356,16 @@ export function createMetaOAuthRouter(): Router {
   const router = Router();
 
   router.get('/auth/meta/status', (req: Request, res: Response) => {
+    const cookies = parseCookies(req.header('cookie'));
+    const vault = cookies[META_VAULT_COOKIE_NAME]
+      ? decodeVaultCookie(cookies[META_VAULT_COOKIE_NAME])
+      : null;
+
+    let latestExpiryMs = vault?.expiresAt ?? 0;
+    for (const exp of tokenExpiryByIgId.values()) {
+      if (exp > latestExpiryMs) latestExpiryMs = exp;
+    }
+
     res.json({
       metaAppIdConfigured: Boolean(process.env.META_APP_ID?.trim()),
       metaAppSecretConfigured: Boolean(process.env.META_APP_SECRET?.trim()),
@@ -251,7 +373,23 @@ export function createMetaOAuthRouter(): Router {
       graphApiVersion: getGraphApiVersion(),
       redirectUri: getMetaRedirectUri(req),
       storedServerTokensCount: encryptedTokensByIgId.size,
+      activeTokenIgAccountIds: getActiveTokenIgAccountIds(),
+      sessionPersisted: Boolean(vault && Object.keys(vault.tokens).length > 0),
+      sessionExpiresAt: latestExpiryMs > 0 ? new Date(latestExpiryMs).toISOString() : null,
+      envTokenConfigured: Boolean(readEnvInstagramToken()),
+      envTokenMalformed: hasMalformedEnvInstagramToken(),
     });
+  });
+
+  router.post('/auth/meta/disconnect', (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    encryptedTokensByIgId.clear();
+    tokenExpiryByIgId.clear();
+    res.setHeader('Set-Cookie', buildVaultSetCookieHeader('', 0));
+    res.json({ disconnected: true });
   });
 
   router.get('/auth/meta/url', (req: Request, res: Response) => {
@@ -383,6 +521,7 @@ export function createMetaOAuthRouter(): Router {
       );
       const tokenData = (await tokenResp.json()) as {
         access_token?: string;
+        expires_in?: number;
         error?: { message?: string };
       };
 
@@ -390,8 +529,43 @@ export function createMetaOAuthRouter(): Router {
         throw new Error(tokenData.error?.message || 'Não foi possível trocar o código pelo token.');
       }
 
-      const accessToken = tokenData.access_token;
+      // Troca automaticamente o token de curta duração (~1h) por um Token de Longa Duração (60 dias)
+      let accessToken = tokenData.access_token;
+      let expiresInSeconds =
+        typeof tokenData.expires_in === 'number' && tokenData.expires_in > 0
+          ? tokenData.expires_in
+          : LONG_LIVED_TOKEN_MAX_AGE_SECONDS;
+
+      try {
+        const exchangeParams = new URLSearchParams({
+          grant_type: 'fb_exchange_token',
+          client_id: appId,
+          client_secret: appSecret,
+          fb_exchange_token: accessToken,
+        });
+        const longResp = await fetch(
+          `https://graph.facebook.com/${version}/oauth/access_token?${exchangeParams.toString()}`,
+        );
+        if (longResp.ok) {
+          const longData = (await longResp.json()) as {
+            access_token?: string;
+            expires_in?: number;
+          };
+          if (longData.access_token) {
+            accessToken = longData.access_token;
+            expiresInSeconds =
+              typeof longData.expires_in === 'number' && longData.expires_in > 0
+                ? longData.expires_in
+                : LONG_LIVED_TOKEN_MAX_AGE_SECONDS;
+          }
+        }
+      } catch {
+        // Mantém o token original caso a Meta já tenha emitido token de longa duração
+      }
+
+      const tokenExpiresAt = Date.now() + Math.max(expiresInSeconds, 3600) * 1000;
       const discoveredMap = new Map<string, DiscoveredInstagramAccount>();
+      const newlyAuthorizedTokens: Record<string, string> = {};
 
       const registerDiscovered = (
         igId: string,
@@ -401,6 +575,8 @@ export function createMetaOAuthRouter(): Router {
       ) => {
         if (!igId || discoveredMap.has(igId)) return;
         encryptedTokensByIgId.set(igId, encryptAccessToken(accessToken));
+        tokenExpiryByIgId.set(igId, tokenExpiresAt);
+        newlyAuthorizedTokens[igId] = accessToken;
         const cleanUsername = (username || `ig_${igId.slice(-6)}`).replace(/^@/, '');
         discoveredMap.set(igId, {
           igBusinessAccountId: igId,
@@ -552,6 +728,32 @@ export function createMetaOAuthRouter(): Router {
 
       const discovered = Array.from(discoveredMap.values());
 
+      // Persiste o token de 60 dias em cookie HttpOnly criptografado (AES-256-GCM)
+      // para sobreviver a cold starts, reloads e redeploys na Vercel sem desconectar o usuário
+      if (Object.keys(newlyAuthorizedTokens).length > 0) {
+        const existingCookies = parseCookies(req.header('cookie'));
+        const existingVault = existingCookies[META_VAULT_COOKIE_NAME]
+          ? decodeVaultCookie(existingCookies[META_VAULT_COOKIE_NAME])
+          : null;
+        const mergedTokens: Record<string, string> = {
+          ...(existingVault?.tokens ?? {}),
+          ...newlyAuthorizedTokens,
+        };
+        const vaultPayload: EncryptedVaultPayload = {
+          v: 1,
+          expiresAt: tokenExpiresAt,
+          tokens: mergedTokens,
+        };
+        const encodedVault = encodeVaultCookie(vaultPayload);
+        if (encodedVault.length <= MAX_VAULT_COOKIE_BYTES) {
+          const maxAgeSec = Math.min(
+            Math.max(Math.floor((tokenExpiresAt - Date.now()) / 1000), 3600),
+            LONG_LIVED_TOKEN_MAX_AGE_SECONDS,
+          );
+          res.setHeader('Set-Cookie', buildVaultSetCookieHeader(encodedVault, maxAgeSec));
+        }
+      }
+
       res
         .status(200)
         .type('text/html; charset=utf-8')
@@ -560,9 +762,10 @@ export function createMetaOAuthRouter(): Router {
             {
               type: 'META_OAUTH_SUCCESS',
               accounts: discovered,
+              sessionExpiresAt: new Date(tokenExpiresAt).toISOString(),
             },
             discovered.length > 0
-              ? 'Conta do Instagram conectada com sucesso! Esta janela será fechada.'
+              ? 'Conta do Instagram conectada com sucesso (sessão de longa duração de 60 dias ativada)! Esta janela será fechada.'
               : 'Autenticação concluída, mas nenhuma conta Instagram Profissional foi selecionada ou autorizada no popup da Meta.',
           ),
         );
@@ -801,6 +1004,11 @@ export function createMetaOAuthRouter(): Router {
 
   // Publica uma foto ou Reel diretamente na conta conectada via Meta Graph API (2 etapas: container + publish)
   router.post('/instagram/publish', async (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Origem não autorizada para publicação.' });
+      return;
+    }
+
     const body = (req.body ?? {}) as {
       igBusinessAccountId?: unknown;
       mediaType?: unknown;

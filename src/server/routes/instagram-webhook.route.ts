@@ -438,7 +438,11 @@ export function createInstagramWebhookRouter(): Router {
   });
 
   router.get('/automation/captured-leads', (_req: Request, res: Response) => {
-    res.json({ leads: automationEngine.getCapturedLeads() });
+    const diag = automationEngine.getDiagnostics();
+    res.json({
+      leads: automationEngine.getCapturedLeads(),
+      syncedWorkflowsCount: diag.syncedWorkflowsCount,
+    });
   });
 
   router.post('/automation/captured-leads/ack', (req: Request, res: Response) => {

@@ -323,6 +323,7 @@ function FluxGramApp() {
         const resp = await fetch('/api/automation/captured-leads');
         if (!resp.ok) return;
         const data = (await resp.json()) as {
+          syncedWorkflowsCount?: number;
           leads?: Array<{
             eventId: string;
             igBusinessAccountId: string;
@@ -336,6 +337,44 @@ function FluxGramApp() {
             messagesSentDelta: number;
           }>;
         };
+
+        // Se o servidor serverless reiniciou (cold start) e perdeu os fluxos da memória,
+        // reenvia automaticamente fluxos + agentes (o cookie HttpOnly já restaura o token Meta de 60 dias)
+        if (
+          typeof data.syncedWorkflowsCount === 'number' &&
+          data.syncedWorkflowsCount === 0 &&
+          workflows.length > 0 &&
+          !cancelled
+        ) {
+          const accountMap = new Map(accounts.map((a) => [a.id, a.igBusinessAccountId]));
+          void fetch('/api/automation/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              workflows: workflows.map((wf) => ({
+                id: wf.id,
+                instagramAccountId: wf.instagramAccountId,
+                igBusinessAccountId: wf.instagramAccountId
+                  ? accountMap.get(wf.instagramAccountId) ?? ''
+                  : '',
+                name: wf.name,
+                triggerType: wf.triggerType,
+                triggerKeywords: wf.triggerKeywords,
+                targetPostScope: wf.targetPostScope ?? 'any',
+                targetPostId: wf.targetPostId ?? '',
+                steps: wf.steps,
+                isActive: wf.isActive,
+              })),
+              agents: agents.map((ag) => ({
+                id: ag.id,
+                name: ag.name,
+                persona: ag.persona,
+                responseStyle: ag.responseStyle,
+                maxReplyLength: ag.maxReplyLength,
+              })),
+            }),
+          }).catch(() => {});
+        }
 
         const incoming = Array.isArray(data.leads) ? data.leads : [];
         if (incoming.length === 0 || cancelled) return;
@@ -403,7 +442,7 @@ function FluxGramApp() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [authReady, uid, dataLoading, accounts, workflows]);
+  }, [authReady, uid, dataLoading, accounts, workflows, agents]);
 
   async function copySql() {
     try {

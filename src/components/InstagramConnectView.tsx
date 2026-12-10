@@ -13,6 +13,11 @@ interface MetaOAuthStatus {
   metaLoginConfigIdConfigured: boolean;
   graphApiVersion: string;
   redirectUri: string;
+  activeTokenIgAccountIds?: string[];
+  sessionPersisted?: boolean;
+  sessionExpiresAt?: string | null;
+  envTokenConfigured?: boolean;
+  envTokenMalformed?: boolean;
 }
 
 interface DiscoveredAccount {
@@ -56,19 +61,18 @@ export function InstagramConnectView({
       ? `${window.location.origin}/api/auth/meta/callback`
       : oauthStatus?.redirectUri || '';
 
+  async function refreshOAuthStatus() {
+    try {
+      const r = await fetch('/api/auth/meta/status');
+      const data = (await r.json()) as MetaOAuthStatus;
+      setOauthStatus(data);
+    } catch {
+      setOauthStatus(null);
+    }
+  }
+
   useEffect(() => {
-    let active = true;
-    fetch('/api/auth/meta/status')
-      .then((r) => r.json())
-      .then((data: MetaOAuthStatus) => {
-        if (active) setOauthStatus(data);
-      })
-      .catch(() => {
-        if (active) setOauthStatus(null);
-      });
-    return () => {
-      active = false;
-    };
+    void refreshOAuthStatus();
   }, []);
 
   useEffect(() => {
@@ -86,18 +90,49 @@ export function InstagramConnectView({
         type?: string;
         accounts?: DiscoveredAccount[];
         message?: string;
+        sessionExpiresAt?: string;
       };
 
       if (payload?.type === 'META_OAUTH_SUCCESS') {
         const list = Array.isArray(payload.accounts) ? payload.accounts : [];
-        setDiscoveredAccounts(list);
-        setOauthNotice({
-          kind: list.length > 0 ? 'success' : 'error',
-          text:
-            list.length > 0
-              ? `${list.length} conta(s) Comercial do Instagram encontrada(s). Clique em "Vincular" abaixo para salvar.`
-              : 'Login na Meta concluído, mas nenhuma conta Instagram Comercial vinculada foi retornada.',
-        });
+        const existingByIgId = new Map(accounts.map((a) => [a.igBusinessAccountId, a]));
+        const newAccounts: DiscoveredAccount[] = [];
+        const refreshedExisting: string[] = [];
+
+        for (const acc of list) {
+          const existing = existingByIgId.get(acc.igBusinessAccountId);
+          if (existing) {
+            refreshedExisting.push(`@${acc.username}`);
+            if (existing.status !== 'connected' || !existing.webhookSubscribed) {
+              void updateInstagramAccountSettings(existing.id, {
+                status: 'connected',
+                webhookSubscribed: true,
+              }).catch(() => {});
+            }
+          } else {
+            newAccounts.push(acc);
+          }
+        }
+
+        setDiscoveredAccounts(newAccounts);
+        void refreshOAuthStatus();
+
+        if (list.length === 0) {
+          setOauthNotice({
+            kind: 'error',
+            text: 'Login na Meta concluído, mas nenhuma conta Instagram Comercial vinculada foi retornada.',
+          });
+        } else if (refreshedExisting.length > 0 && newAccounts.length === 0) {
+          setOauthNotice({
+            kind: 'success',
+            text: `Conexão de 60 dias renovada e salva com segurança para ${refreshedExisting.join(', ')}! Não será preciso reconectar ao recarregar a página.`,
+          });
+        } else {
+          setOauthNotice({
+            kind: 'success',
+            text: `${newAccounts.length} nova(s) conta(s) Comercial do Instagram encontrada(s). Clique em "Vincular conta" abaixo para salvar.`,
+          });
+        }
       } else if (payload?.type === 'META_OAUTH_ERROR') {
         setOauthNotice({
           kind: 'error',
@@ -108,7 +143,7 @@ export function InstagramConnectView({
 
     window.addEventListener('message', handlePopupMessage);
     return () => window.removeEventListener('message', handlePopupMessage);
-  }, []);
+  }, [accounts]);
 
   async function handleStartMetaOAuth() {
     setConnectingMeta(true);
@@ -339,7 +374,19 @@ export function InstagramConnectView({
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
+            {(oauthStatus?.sessionPersisted || oauthStatus?.envTokenConfigured) && (
+              <div className="px-3 py-2 text-xs rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-between gap-2">
+                <span>
+                  <strong>Sessão Meta ativa (60 dias)</strong>
+                  {oauthStatus.sessionExpiresAt
+                    ? ` · válida até ${new Date(oauthStatus.sessionExpiresAt).toLocaleDateString('pt-BR')}`
+                    : ' · token fixo ativo no servidor'}
+                </span>
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => void handleStartMetaOAuth()}
@@ -350,14 +397,17 @@ export function InstagramConnectView({
               <span>
                 {connectingMeta
                   ? 'Abrindo Meta...'
-                  : metaReady
-                    ? 'Conectar Instagram via Meta (OAuth)'
-                    : 'Iniciar OAuth da Meta (requer Secrets)'}
+                  : oauthStatus?.sessionPersisted
+                    ? 'Renovar ou Adicionar Conta via Meta (OAuth)'
+                    : metaReady
+                      ? 'Conectar Instagram via Meta (OAuth)'
+                      : 'Iniciar OAuth da Meta (requer Secrets)'}
               </span>
             </button>
             <p className="text-[11px] leading-relaxed text-slate-500">
-              Dica: se abrir outro perfil do Facebook logado no navegador, clique em sair/trocar de
-              conta na janela e escolha entrar direto com o Instagram.
+              Dica: na janela da Meta, selecione em <strong>Portfólio empresarial</strong> a empresa
+              dona da sua conta (ex.: <strong>Fluent&apos;s student</strong>) para evitar avisos de
+              compartilhamento. A sessão fica salva automaticamente por 60 dias.
             </p>
           </div>
         </section>
