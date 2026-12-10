@@ -8,6 +8,7 @@ import {
   type AgentReplyLength,
   type AgentResponseStyle,
 } from './ai-agent.service.ts';
+import { cloudStateStore } from './cloud-state-store.service.ts';
 import type {
   NormalizedIncomingComment,
   NormalizedIncomingDM,
@@ -240,6 +241,7 @@ class AutomationEngineService {
   private workflows: SyncedWorkflow[] = [];
   private agents: SyncedAiAgent[] = [];
   private lastSyncedAt: string | null = null;
+  private lastCloudHydrationAt = 0;
   private readonly executions: AutomationExecutionLog[] = [];
   private readonly capturedLeads: CapturedLeadEvent[] = [];
   private readonly capturedEventIds = new Set<string>();
@@ -248,6 +250,76 @@ class AutomationEngineService {
     this.workflows = workflows.slice(0, 500);
     this.agents = agents.slice(0, 50);
     this.lastSyncedAt = new Date().toISOString();
+  }
+
+  async persistStateToCloud(): Promise<boolean> {
+    return cloudStateStore.saveAutomationSnapshot({
+      workflows: this.workflows,
+      agents: this.agents,
+      lastSyncedAt: this.lastSyncedAt || new Date().toISOString(),
+    });
+  }
+
+  async persistRuntimeEventsToCloud(): Promise<boolean> {
+    return cloudStateStore.saveRuntimeEvents({
+      capturedLeads: this.capturedLeads.slice(0, MAX_CAPTURED_LEADS),
+      executions: this.executions.slice(0, MAX_EXECUTION_LOGS),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  /**
+   * Restaura fluxos ativos, agentes e leads pendentes da nuvem (Upstash Redis / cache local)
+   * garantindo operação 24h mesmo após cold starts na Vercel com o navegador fechado.
+   */
+  async ensureHydratedFromCloud(forceRefreshEvents = false): Promise<void> {
+    const now = Date.now();
+    const shouldLoadWorkflows =
+      this.workflows.length === 0 && now - this.lastCloudHydrationAt > 5000;
+    const shouldLoadEvents =
+      forceRefreshEvents ||
+      (this.capturedLeads.length === 0 &&
+        this.executions.length === 0 &&
+        now - this.lastCloudHydrationAt > 10000);
+
+    if (!shouldLoadWorkflows && !shouldLoadEvents) return;
+    this.lastCloudHydrationAt = now;
+
+    if (shouldLoadWorkflows) {
+      const snapshot = await cloudStateStore.loadAutomationSnapshot();
+      if (snapshot && Array.isArray(snapshot.workflows) && snapshot.workflows.length > 0) {
+        this.workflows = (snapshot.workflows as SyncedWorkflow[]).slice(0, 500);
+        this.agents = Array.isArray(snapshot.agents)
+          ? (snapshot.agents as SyncedAiAgent[]).slice(0, 50)
+          : [];
+        this.lastSyncedAt = snapshot.lastSyncedAt || new Date().toISOString();
+      }
+    }
+
+    if (shouldLoadEvents) {
+      const runtime = await cloudStateStore.loadRuntimeEvents();
+      if (runtime) {
+        if (Array.isArray(runtime.capturedLeads)) {
+          for (const item of runtime.capturedLeads as CapturedLeadEvent[]) {
+            if (item && item.eventId && !this.capturedEventIds.has(item.eventId)) {
+              this.capturedEventIds.add(item.eventId);
+              this.capturedLeads.push(item);
+            }
+          }
+          if (this.capturedLeads.length > MAX_CAPTURED_LEADS) {
+            this.capturedLeads.length = MAX_CAPTURED_LEADS;
+          }
+        }
+        if (Array.isArray(runtime.executions) && this.executions.length === 0) {
+          for (const ex of (runtime.executions as AutomationExecutionLog[]).slice(
+            0,
+            MAX_EXECUTION_LOGS,
+          )) {
+            if (ex && ex.id) this.executions.push(ex);
+          }
+        }
+      }
+    }
   }
 
   getCapturedLeads(): CapturedLeadEvent[] {
@@ -315,6 +387,8 @@ class AutomationEngineService {
     const rawAppUrl = baseUrlOverride || envBase || 'http://localhost:3000';
     const webhookUrl = `${rawAppUrl.replace(/\/+$/, '')}/api/webhooks/instagram`;
 
+    const cloudStatus = cloudStateStore.getStatus();
+
     return {
       syncedWorkflowsCount: this.workflows.length,
       activeWorkflowsCount: activeWorkflows.length,
@@ -324,6 +398,9 @@ class AutomationEngineService {
       webhookUrl,
       lastSyncedAt: this.lastSyncedAt,
       pendingCapturedLeadsCount: this.capturedLeads.length,
+      cloud24hConfigured: cloudStatus.configured,
+      cloud24hProvider: cloudStatus.provider,
+      cloud24hLastPersistedAt: cloudStatus.lastPersistedAt,
       recentExecutions: [...this.executions],
     };
   }

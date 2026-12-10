@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
+import {
+  cloudStateStore,
+  type PersistedMetaTokenEntry,
+} from '../services/cloud-state-store.service.ts';
 
 interface PendingOAuthState {
   createdAt: number;
@@ -174,6 +178,41 @@ export function hydrateMetaTokensMiddleware(
     }
   }
   next();
+}
+
+let cloudTokensHydratedAt = 0;
+
+/**
+ * Restaura os tokens Meta de 60 dias do cofre em nuvem (Upstash Redis / cache criptografado)
+ * em cold starts de webhooks sem navegador aberto.
+ */
+export async function ensureCloudMetaTokensHydrated(): Promise<void> {
+  if (encryptedTokensByIgId.size > 0 && Date.now() - cloudTokensHydratedAt < 60_000) {
+    return;
+  }
+  if (Date.now() - cloudTokensHydratedAt < 15_000) {
+    return;
+  }
+  cloudTokensHydratedAt = Date.now();
+  const persisted = await cloudStateStore.loadMetaTokens();
+  if (!persisted) return;
+
+  const now = Date.now();
+  for (const [igId, entry] of Object.entries(persisted)) {
+    if (
+      /^[a-zA-Z0-9_-]{1,64}$/.test(igId) &&
+      entry &&
+      typeof entry.token === 'string' &&
+      entry.token.length >= 20 &&
+      typeof entry.expiresAt === 'number' &&
+      entry.expiresAt > now
+    ) {
+      if (!encryptedTokensByIgId.has(igId)) {
+        encryptedTokensByIgId.set(igId, encryptAccessToken(entry.token));
+      }
+      tokenExpiryByIgId.set(igId, entry.expiresAt);
+    }
+  }
 }
 
 export function getMetaGraphVersion(): string {
@@ -381,13 +420,14 @@ export function createMetaOAuthRouter(): Router {
     });
   });
 
-  router.post('/auth/meta/disconnect', (req: Request, res: Response) => {
+  router.post('/auth/meta/disconnect', async (req: Request, res: Response) => {
     if (!isSameOriginMutation(req)) {
       res.status(403).json({ error: 'Origem não autorizada.' });
       return;
     }
     encryptedTokensByIgId.clear();
     tokenExpiryByIgId.clear();
+    await cloudStateStore.saveMetaTokens({});
     res.setHeader('Set-Cookie', buildVaultSetCookieHeader('', 0));
     res.json({ disconnected: true });
   });
@@ -729,7 +769,7 @@ export function createMetaOAuthRouter(): Router {
       const discovered = Array.from(discoveredMap.values());
 
       // Persiste o token de 60 dias em cookie HttpOnly criptografado (AES-256-GCM)
-      // para sobreviver a cold starts, reloads e redeploys na Vercel sem desconectar o usuário
+      // E também no cofre em nuvem (Upstash Redis) para webhooks 24h sem navegador aberto
       if (Object.keys(newlyAuthorizedTokens).length > 0) {
         const existingCookies = parseCookies(req.header('cookie'));
         const existingVault = existingCookies[META_VAULT_COOKIE_NAME]
@@ -752,6 +792,15 @@ export function createMetaOAuthRouter(): Router {
           );
           res.setHeader('Set-Cookie', buildVaultSetCookieHeader(encodedVault, maxAgeSec));
         }
+
+        const existingCloudTokens = (await cloudStateStore.loadMetaTokens()) ?? {};
+        const nextCloudTokens: Record<string, PersistedMetaTokenEntry> = {
+          ...existingCloudTokens,
+        };
+        for (const [igId, tok] of Object.entries(newlyAuthorizedTokens)) {
+          nextCloudTokens[igId] = { token: tok, expiresAt: tokenExpiresAt };
+        }
+        await cloudStateStore.saveMetaTokens(nextCloudTokens);
       }
 
       res
@@ -801,6 +850,7 @@ export function createMetaOAuthRouter(): Router {
       return;
     }
 
+    await ensureCloudMetaTokensHydrated();
     const accessToken = getServerAccessTokenForIg(rawIgId);
     if (!accessToken) {
       const malformedEnv = hasMalformedEnvInstagramToken();
@@ -930,6 +980,7 @@ export function createMetaOAuthRouter(): Router {
       return;
     }
 
+    await ensureCloudMetaTokensHydrated();
     const accessToken = getServerAccessTokenForIg(rawIgId);
     if (!accessToken) {
       const malformedEnv = hasMalformedEnvInstagramToken();

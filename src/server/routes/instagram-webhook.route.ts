@@ -12,7 +12,12 @@ import {
   type SyncedAiAgent,
   type SyncedWorkflow,
 } from '../services/automation-engine.service.ts';
-import { getMetaGraphVersion, getServerAccessTokenForIg } from './meta-oauth.route.ts';
+import {
+  ensureCloudMetaTokensHydrated,
+  getMetaGraphVersion,
+  getServerAccessTokenForIg,
+} from './meta-oauth.route.ts';
+import { verifyFirebaseBearerToken } from '../services/firebase-token-verify.service.ts';
 import type { MetaInstagramWebhookPayload, WebhookLogStatus } from '../types/meta-webhook.ts';
 
 export interface RawBodyRequest extends Request {
@@ -169,11 +174,17 @@ export function createInstagramWebhookRouter(): Router {
 
     const payload = req.body as MetaInstagramWebhookPayload;
 
-    // Aguarda o envio da DM/resposta (com teto de 8s, bem abaixo do SLA de 20s da Meta)
-    // para que funções serverless (Vercel) não encerrem o processo antes de concluir a chamada à Meta.
+    // Aguarda restauração 24h da nuvem + envio da DM/resposta + salvamento do lead (teto 8s, abaixo do SLA de 20s da Meta)
     try {
       await Promise.race([
-        dispatchIncomingDirectMessages(payload, 'live_meta'),
+        (async () => {
+          await Promise.all([
+            automationEngine.ensureHydratedFromCloud(),
+            ensureCloudMetaTokensHydrated(),
+          ]);
+          await dispatchIncomingDirectMessages(payload, 'live_meta');
+          await automationEngine.persistRuntimeEventsToCloud();
+        })(),
         new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
     } catch (error) {
@@ -335,9 +346,15 @@ export function createInstagramWebhookRouter(): Router {
   });
 
   /**
-   * 4. Sincronização de fluxos ativos e diagnóstico ao vivo do motor de automação
+   * 4. Sincronização de fluxos ativos e diagnóstico ao vivo do motor de automação (protegido por Firebase ID Token)
    */
-  router.post('/automation/sync', (req: Request, res: Response) => {
+  router.post('/automation/sync', async (req: Request, res: Response) => {
+    const verifiedUser = await verifyFirebaseBearerToken(req);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Autenticação necessária para sincronizar fluxos.' });
+      return;
+    }
+
     const body = (req.body ?? {}) as {
       workflows?: unknown;
       agents?: unknown;
@@ -427,17 +444,28 @@ export function createInstagramWebhookRouter(): Router {
     };
 
     automationEngine.syncState(syncedWorkflows, syncedAgents);
+    await automationEngine.persistStateToCloud();
     res.json({ ok: true, diagnostics: automationEngine.getDiagnostics(resolveRequestBaseUrl(req)) });
   });
 
-  router.get('/automation/diagnostics', (req: Request, res: Response) => {
+  router.get('/automation/diagnostics', async (req: Request, res: Response) => {
+    await Promise.all([
+      automationEngine.ensureHydratedFromCloud(),
+      ensureCloudMetaTokensHydrated(),
+    ]);
     const host = (req.header('x-forwarded-host')?.split(',')[0] || req.header('host') || '').trim();
     const proto = req.header('x-forwarded-proto')?.split(',')[0]?.trim() === 'http' ? 'http' : 'https';
     const baseUrl = host && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host) ? `${proto}://${host}` : undefined;
     res.json(automationEngine.getDiagnostics(baseUrl));
   });
 
-  router.get('/automation/captured-leads', (_req: Request, res: Response) => {
+  router.get('/automation/captured-leads', async (req: Request, res: Response) => {
+    const verifiedUser = await verifyFirebaseBearerToken(req);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Autenticação necessária para consultar leads capturados.' });
+      return;
+    }
+    await automationEngine.ensureHydratedFromCloud(true);
     const diag = automationEngine.getDiagnostics();
     res.json({
       leads: automationEngine.getCapturedLeads(),
@@ -445,12 +473,20 @@ export function createInstagramWebhookRouter(): Router {
     });
   });
 
-  router.post('/automation/captured-leads/ack', (req: Request, res: Response) => {
+  router.post('/automation/captured-leads/ack', async (req: Request, res: Response) => {
+    const verifiedUser = await verifyFirebaseBearerToken(req);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Autenticação necessária para confirmar leads.' });
+      return;
+    }
     const body = (req.body ?? {}) as { eventIds?: unknown };
     const eventIds = Array.isArray(body.eventIds)
       ? body.eventIds.map((id) => String(id || '').trim()).filter(Boolean).slice(0, 200)
       : [];
     const removed = automationEngine.ackCapturedLeads(eventIds);
+    if (removed > 0) {
+      await automationEngine.persistRuntimeEventsToCloud();
+    }
     res.json({ ok: true, removed });
   });
 
@@ -472,6 +508,7 @@ export function createInstagramWebhookRouter(): Router {
       return;
     }
 
+    await ensureCloudMetaTokensHydrated();
     const accessToken = getServerAccessTokenForIg(rawIgId);
     if (!accessToken) {
       res.json({

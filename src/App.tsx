@@ -275,16 +275,25 @@ function FluxGramApp() {
       maxReplyLength: ag.maxReplyLength,
     }));
 
-    void fetch('/api/automation/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        workflows: payloadWorkflows,
-        agents: payloadAgents,
-      }),
-    }).catch(() => {
-      // Sincronização silenciosa; diagnóstico mostra status ao vivo
-    });
+    void (async () => {
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) return;
+        await fetch('/api/automation/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            workflows: payloadWorkflows,
+            agents: payloadAgents,
+          }),
+        });
+      } catch {
+        // Sincronização silenciosa; diagnóstico mostra status ao vivo
+      }
+    })();
   }, [authReady, uid, dataLoading, accounts, workflows, agents]);
 
   // Captura automática de Leads: puxa comentários, Stories e DMs recebidos pelo motor e salva no CRM (Firestore)
@@ -320,7 +329,11 @@ function FluxGramApp() {
       if (syncing || cancelled) return;
       syncing = true;
       try {
-        const resp = await fetch('/api/automation/captured-leads');
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) return;
+        const resp = await fetch('/api/automation/captured-leads', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
         if (!resp.ok) return;
         const data = (await resp.json()) as {
           syncedWorkflowsCount?: number;
@@ -349,7 +362,10 @@ function FluxGramApp() {
           const accountMap = new Map(accounts.map((a) => [a.id, a.igBusinessAccountId]));
           void fetch('/api/automation/sync', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
             body: JSON.stringify({
               workflows: workflows.map((wf) => ({
                 id: wf.id,
@@ -422,7 +438,10 @@ function FluxGramApp() {
           saveProcessedIds(processedIds);
           void fetch('/api/automation/captured-leads/ack', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
             body: JSON.stringify({ eventIds: ackedIds }),
           }).catch(() => {});
         }

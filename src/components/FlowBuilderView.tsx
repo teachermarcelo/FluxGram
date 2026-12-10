@@ -70,6 +70,9 @@ interface LiveDiagnostics {
   verifyTokenConfigured: boolean;
   webhookUrl: string;
   lastSyncedAt: string | null;
+  cloud24hConfigured?: boolean;
+  cloud24hProvider?: string;
+  cloud24hLastPersistedAt?: string | null;
   recentExecutions: Array<{
     id: string;
     timestamp: string;
@@ -1002,7 +1005,7 @@ export function FlowBuilderView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5 text-xs">
           <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50/80 border border-slate-100">
             {(diagnostics?.activeWorkflowsCount ?? 0) > 0 ? (
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -1061,6 +1064,24 @@ export function FlowBuilderView({
                 Cadastre a URL acima na Meta Developers e assine os campos{' '}
                 <code className="font-mono text-slate-700">comments</code> e{' '}
                 <code className="font-mono text-slate-700">messages</code>.
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50/80 border border-slate-100">
+            {diagnostics?.cloud24hConfigured ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <div className="font-semibold text-slate-900">
+                4. Modo 24h na Nuvem {diagnostics?.cloud24hConfigured ? 'Ativo' : 'Pendente'}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {diagnostics?.cloud24hConfigured
+                  ? 'Fluxos, tokens e leads salvos na nuvem — responde mesmo com o site fechado.'
+                  : 'Conecte Upstash Redis (grátis) na aba Storage da Vercel para rodar 24h com o site fechado.'}
               </div>
             </div>
           </div>
