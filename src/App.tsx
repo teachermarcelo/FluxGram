@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   Bot,
+  Check,
   CheckCircle2,
+  ChevronsUpDown,
   Database,
   FolderTree,
   GitBranch,
@@ -11,6 +13,7 @@ import {
   KeyRound,
   LogOut,
   Menu,
+  Plus,
   Settings,
   Webhook,
   X,
@@ -148,6 +151,8 @@ function FluxGramApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [accounts, setAccounts] = useState<InstagramAccountRecord[]>([]);
+  const [activeAccountId, setActiveAccountId] = useState<string>('');
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [leads, setLeads] = useState<LeadRecord[]>([]);
   const [agents, setAgents] = useState<AiAgentRecord[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
@@ -246,6 +251,38 @@ function FluxGramApp() {
       unsubWorkflows();
     };
   }, [authReady, uid]);
+
+  // Mantém a conta do Instagram selecionada sincronizada e lembrada entre sessões
+  useEffect(() => {
+    if (!uid) {
+      setActiveAccountId('');
+      return;
+    }
+    if (accounts.length === 0) {
+      setActiveAccountId('');
+      return;
+    }
+    const storageKey = `fluxgram_active_ig_account_${uid}`;
+    if (activeAccountId && accounts.some((a) => a.id === activeAccountId)) {
+      try {
+        window.localStorage.setItem(storageKey, activeAccountId);
+      } catch {
+        // Ignora erro de quota
+      }
+      return;
+    }
+    let savedId = '';
+    try {
+      savedId = window.localStorage.getItem(storageKey) || '';
+    } catch {
+      savedId = '';
+    }
+    const resolved =
+      accounts.find((a) => a.id === savedId)?.id ??
+      accounts.find((a) => a.status === 'connected')?.id ??
+      accounts[0].id;
+    setActiveAccountId(resolved);
+  }, [uid, accounts, activeAccountId]);
 
   // Sincroniza fluxos ativos e agentes com o motor real de Webhooks no servidor Express
   useEffect(() => {
@@ -501,6 +538,8 @@ function FluxGramApp() {
 
   const currentNav = NAV_ITEMS.find((item) => item.key === activeSection) ?? NAV_ITEMS[0];
   const CurrentIcon = currentNav.icon;
+  const activeAccount =
+    accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null;
   const connectedCount = accounts.filter((a) => a.status === 'connected').length;
   const activeFlowsCount = workflows.filter((w) => w.isActive).length;
   const totalExecutions = workflows.reduce((acc, w) => acc + (w.executionsCount || 0), 0);
@@ -512,11 +551,17 @@ function FluxGramApp() {
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('');
 
+  function handleSelectAccount(nextId: string, onSelect?: () => void) {
+    setActiveAccountId(nextId);
+    setAccountMenuOpen(false);
+    onSelect?.();
+  }
+
   function renderSidebarContent(onSelect?: () => void) {
     return (
       <div className="flex flex-col h-full bg-gradient-to-b from-[#35117F] via-[#4C179F] to-[#741DA1] text-white">
         {/* Marca FluxGram AI */}
-        <div className="px-5 pt-6 pb-5 flex items-center justify-between gap-3">
+        <div className="px-5 pt-6 pb-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <FluxGramLogoMark />
             <div className="min-w-0">
@@ -538,6 +583,87 @@ function FluxGramApp() {
             >
               <X className="w-4 h-4" />
             </button>
+          )}
+        </div>
+
+        {/* Seletor Multi-Conta do Instagram (Switch rápido) */}
+        <div className="px-3 pb-3 relative">
+          <button
+            type="button"
+            onClick={() => setAccountMenuOpen((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl bg-white/12 hover:bg-white/18 border border-white/20 transition-colors text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#F59E0B] via-[#EC4899] to-[#8B5CF6] text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Instagram className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider font-semibold text-violet-200/90">
+                  Conta ativa ({accounts.length})
+                </div>
+                <div className="text-xs font-bold text-white truncate">
+                  {activeAccount ? `@${activeAccount.username}` : 'Conectar Instagram'}
+                </div>
+              </div>
+            </div>
+            <ChevronsUpDown className="w-4 h-4 text-violet-200 shrink-0" />
+          </button>
+
+          {accountMenuOpen && (
+            <div className="mt-2 rounded-xl bg-[#270C63] border border-white/20 shadow-xl overflow-hidden">
+              <div className="max-h-56 overflow-y-auto divide-y divide-white/10">
+                {accounts.length === 0 ? (
+                  <div className="px-3 py-2.5 text-[11px] text-violet-200">
+                    Nenhuma conta vinculada ainda.
+                  </div>
+                ) : (
+                  accounts.map((acc) => {
+                    const isCurrent = activeAccount?.id === acc.id;
+                    const accFlowsCount = workflows.filter(
+                      (w) => w.instagramAccountId === acc.id && w.isActive,
+                    ).length;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => handleSelectAccount(acc.id, onSelect)}
+                        className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors ${
+                          isCurrent ? 'bg-white/15' : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                acc.status === 'connected' ? 'bg-emerald-400' : 'bg-amber-400'
+                              }`}
+                            />
+                            <span className="truncate">@{acc.username}</span>
+                          </div>
+                          <div className="text-[10px] text-violet-200/80 truncate mt-0.5">
+                            {acc.displayName} · {accFlowsCount} fluxo{accFlowsCount === 1 ? '' : 's'}
+                          </div>
+                        </div>
+                        {isCurrent && <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  setActiveSection('connect');
+                  onSelect?.();
+                }}
+                className="w-full px-3 py-2.5 bg-white/10 hover:bg-white/20 border-t border-white/15 flex items-center gap-2 text-xs font-semibold text-pink-200 hover:text-white transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Adicionar outra conta</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -673,6 +799,31 @@ function FluxGramApp() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {accounts.length > 0 && (
+              <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 bg-violet-50 border border-violet-200 rounded-xl">
+                <Instagram className="w-3.5 h-3.5 text-pink-600 shrink-0" />
+                <select
+                  aria-label="Trocar conta do Instagram ativa"
+                  value={activeAccount?.id || ''}
+                  onChange={(e) => {
+                    if (e.target.value === '__add_new__') {
+                      setActiveSection('connect');
+                      return;
+                    }
+                    setActiveAccountId(e.target.value);
+                  }}
+                  className="bg-transparent text-xs font-bold text-violet-900 focus:outline-none cursor-pointer pr-1 max-w-[165px]"
+                >
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      @{acc.username}
+                    </option>
+                  ))}
+                  <option value="__add_new__">+ Adicionar outra conta...</option>
+                </select>
+              </div>
+            )}
+
             <div className="flex items-center gap-2.5 pl-1.5 pr-3 py-1 bg-white border border-violet-100 rounded-full shadow-xs">
               {user.photoURL ? (
                 <img
@@ -718,6 +869,7 @@ function FluxGramApp() {
               <DashboardView
                 ownerId={user.uid}
                 accounts={accounts}
+                activeAccountId={activeAccount?.id || ''}
                 leads={leads}
                 loading={dataLoading}
                 onNavigateToConnect={() => setActiveSection('connect')}
@@ -727,6 +879,8 @@ function FluxGramApp() {
               <InstagramConnectView
                 ownerId={user.uid}
                 accounts={accounts}
+                activeAccountId={activeAccount?.id || ''}
+                onSelectAccount={(accId) => setActiveAccountId(accId)}
                 loading={dataLoading}
               />
             )}
@@ -734,6 +888,8 @@ function FluxGramApp() {
               <FlowBuilderView
                 ownerId={user.uid}
                 accounts={accounts}
+                activeAccountId={activeAccount?.id || ''}
+                onSwitchAccount={(accId) => setActiveAccountId(accId)}
                 agents={agents}
                 workflows={workflows}
                 loading={dataLoading}

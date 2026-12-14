@@ -46,6 +46,8 @@ import {
 interface FlowBuilderViewProps {
   ownerId: string;
   accounts: InstagramAccountRecord[];
+  activeAccountId: string;
+  onSwitchAccount: (accountId: string) => void;
   agents: AiAgentRecord[];
   workflows: WorkflowRecord[];
   loading: boolean;
@@ -247,6 +249,8 @@ function createDefaultStep(
 export function FlowBuilderView({
   ownerId,
   accounts,
+  activeAccountId,
+  onSwitchAccount,
   agents,
   workflows,
   loading,
@@ -255,6 +259,8 @@ export function FlowBuilderView({
 }: FlowBuilderViewProps) {
   const inspectorRef = useRef<HTMLElement | null>(null);
   const pendingCreatedIdRef = useRef<string | null>(null);
+  const lastActiveAccountRef = useRef<string>(activeAccountId);
+  const [showAllAccountsFlows, setShowAllAccountsFlows] = useState(false);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const [isNewDraft, setIsNewDraft] = useState(false);
   const [templateKey, setTemplateKey] = useState<
@@ -329,20 +335,58 @@ export function FlowBuilderView({
     };
   }, [workflows.length, accounts.length]);
 
+  const scopedWorkflows =
+    !activeAccountId || showAllAccountsFlows
+      ? workflows
+      : workflows.filter(
+          (wf) =>
+            wf.instagramAccountId === activeAccountId ||
+            (!wf.instagramAccountId && activeAccountId === accounts[0]?.id),
+        );
+
+  // Ao trocar a conta ativa no Switcher, filtra os fluxos e aponta o editor para a nova conta
   useEffect(() => {
-    if (!instagramAccountId && accounts.length > 0 && workflows.length === 0) {
-      setInstagramAccountId(accounts[0].id);
+    if (!activeAccountId) return;
+    const accountChanged = lastActiveAccountRef.current !== activeAccountId;
+    lastActiveAccountRef.current = activeAccountId;
+    if (!accountChanged) return;
+
+    const nextAccountFlows = workflows.filter(
+      (wf) =>
+        wf.instagramAccountId === activeAccountId ||
+        (!wf.instagramAccountId && activeAccountId === accounts[0]?.id),
+    );
+    setNotice(null);
+    if (nextAccountFlows.length > 0) {
+      loadWorkflow(nextAccountFlows[0]);
+    } else {
+      setSelectedWorkflowId(null);
+      setIsNewDraft(true);
+      setInstagramAccountId(activeAccountId);
+      setTargetPostScope('any');
+      setTargetPostId('');
+      setTargetPostCaption('');
+      setTargetPostPermalink('');
     }
-  }, [accounts, instagramAccountId, workflows.length]);
+  }, [activeAccountId, workflows, accounts]);
+
+  useEffect(() => {
+    if (!instagramAccountId && accounts.length > 0 && scopedWorkflows.length === 0) {
+      setInstagramAccountId(activeAccountId || accounts[0].id);
+    }
+  }, [accounts, activeAccountId, instagramAccountId, scopedWorkflows.length]);
 
   useEffect(() => {
     if (isNewDraft) return;
-    if (workflows.length === 0) {
+    if (scopedWorkflows.length === 0) {
       setSelectedWorkflowId(null);
+      if (activeAccountId) {
+        setInstagramAccountId(activeAccountId);
+      }
       return;
     }
 
-    // Se acabamos de criar/duplicar um fluxo, aguarda o Firestore entregá-lo sem voltar para workflows[0]
+    // Se acabamos de criar/duplicar um fluxo, aguarda o Firestore entregá-lo sem voltar para o primeiro
     if (pendingCreatedIdRef.current) {
       const created = workflows.find((w) => w.id === pendingCreatedIdRef.current);
       if (created) {
@@ -353,15 +397,15 @@ export function FlowBuilderView({
     }
 
     if (!selectedWorkflowId) {
-      loadWorkflow(workflows[0]);
+      loadWorkflow(scopedWorkflows[0]);
       return;
     }
 
-    const exists = workflows.some((w) => w.id === selectedWorkflowId);
+    const exists = scopedWorkflows.some((w) => w.id === selectedWorkflowId);
     if (!exists) {
-      loadWorkflow(workflows[0]);
+      loadWorkflow(scopedWorkflows[0]);
     }
-  }, [workflows, selectedWorkflowId, isNewDraft]);
+  }, [scopedWorkflows, workflows, selectedWorkflowId, isNewDraft, activeAccountId]);
 
   function openNodeEditor(nodeId: 'trigger' | string) {
     setSelectedNodeId(nodeId);
@@ -401,7 +445,7 @@ export function FlowBuilderView({
     setTemplateKey(template);
     setSelectedWorkflowId(null);
     setIsNewDraft(true);
-    setInstagramAccountId(accounts[0]?.id ?? '');
+    setInstagramAccountId(activeAccountId || accounts[0]?.id || '');
     setFlowActive(true);
     setTargetPostScope('any');
     setTargetPostId('');
@@ -897,11 +941,16 @@ export function FlowBuilderView({
     .map((k) => k.trim())
     .filter(Boolean);
 
-  const selectedAccount = accounts.find((a) => a.id === instagramAccountId) ?? accounts[0] ?? null;
+  const selectedAccount =
+    accounts.find((a) => a.id === (instagramAccountId || activeAccountId)) ??
+    accounts.find((a) => a.id === activeAccountId) ??
+    accounts[0] ??
+    null;
   const hasLiveOAuthToken = Boolean(
     selectedAccount &&
       (diagnostics?.activeTokenIgAccountIds.includes(selectedAccount.igBusinessAccountId) ||
-        diagnostics?.activeTokenIgAccountIds.includes('env_instagram_token')),
+        (accounts.length <= 1 &&
+          diagnostics?.activeTokenIgAccountIds.includes('env_instagram_token'))),
   );
   const webhookCallbackUrl =
     typeof window !== 'undefined'
@@ -914,10 +963,28 @@ export function FlowBuilderView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
           {selectedAccount ? (
-            <span>
-              Conta alvo:{' '}
-              <strong className="font-semibold text-violet-800">@{selectedAccount.username}</strong>
-            </span>
+            accounts.length > 1 ? (
+              <div className="inline-flex items-center gap-2">
+                <span>Conta alvo:</span>
+                <select
+                  aria-label="Selecionar conta alvo no Flow Builder"
+                  value={activeAccountId || selectedAccount.id}
+                  onChange={(e) => onSwitchAccount(e.target.value)}
+                  className="px-2.5 py-1 text-xs font-bold text-violet-900 bg-white border border-violet-200 rounded-lg focus:outline-none focus:border-violet-500"
+                >
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      @{acc.username}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <span>
+                Conta alvo:{' '}
+                <strong className="font-semibold text-violet-800">@{selectedAccount.username}</strong>
+              </span>
+            )
           ) : (
             <button
               type="button"
@@ -1110,10 +1177,14 @@ export function FlowBuilderView({
               <h2 className="text-sm font-bold text-slate-900">
                 Meus Fluxos{' '}
                 <span className="font-mono text-xs font-medium text-slate-400 tabular-nums">
-                  ({workflows.length})
+                  ({scopedWorkflows.length})
                 </span>
               </h2>
-              <p className="text-[11px] text-slate-500">Ilimitados · Posts, Reels e Stories</p>
+              <p className="text-[11px] text-slate-500">
+                {selectedAccount && !showAllAccountsFlows
+                  ? `Conta @${selectedAccount.username} · Posts e Stories`
+                  : 'Todas as contas · Posts, Reels e Stories'}
+              </p>
             </div>
             <button
               type="button"
@@ -1126,7 +1197,34 @@ export function FlowBuilderView({
             </button>
           </div>
 
-          {workflows.length > 0 && (
+          {accounts.length > 1 && (
+            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setShowAllAccountsFlows(false)}
+                className={`py-1 px-2 rounded-lg truncate transition-colors ${
+                  !showAllAccountsFlows
+                    ? 'bg-white text-violet-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                @{selectedAccount?.username || 'Conta'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAllAccountsFlows(true)}
+                className={`py-1 px-2 rounded-lg transition-colors ${
+                  showAllAccountsFlows
+                    ? 'bg-white text-violet-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Todas ({workflows.length})
+              </button>
+            </div>
+          )}
+
+          {scopedWorkflows.length > 0 && (
             <div className="space-y-2">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1193,10 +1291,16 @@ export function FlowBuilderView({
               <div className="h-16 bg-violet-50 rounded-xl animate-pulse" />
               <div className="h-16 bg-violet-50 rounded-xl animate-pulse" />
             </div>
-          ) : workflows.length === 0 ? (
+          ) : scopedWorkflows.length === 0 ? (
             <div className="p-4 rounded-xl bg-violet-50/50 border border-violet-100 text-xs text-slate-600 leading-relaxed space-y-2.5">
               <p>
-                Nenhum fluxo salvo ainda. Crie um gancho para{' '}
+                Nenhum fluxo salvo ainda{' '}
+                {selectedAccount && !showAllAccountsFlows ? (
+                  <>
+                    para <strong className="text-violet-800">@{selectedAccount.username}</strong>
+                  </>
+                ) : null}
+                . Crie um gancho para{' '}
                 <strong className="text-violet-800">Posts/Reels</strong> ou para{' '}
                 <strong className="text-pink-700">Stories</strong> em segundos.
               </p>
@@ -1220,7 +1324,7 @@ export function FlowBuilderView({
           ) : (
             (() => {
               const queryText = flowSearch.trim().toLowerCase();
-              const filteredWorkflows = workflows.filter((wf) => {
+              const filteredWorkflows = scopedWorkflows.filter((wf) => {
                 if (
                   flowFilter === 'specific_post' &&
                   (wf.triggerType !== 'comment_keyword' || wf.targetPostScope !== 'specific')

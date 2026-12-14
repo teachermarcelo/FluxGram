@@ -125,7 +125,7 @@ function decodeVaultCookie(rawValue: string): EncryptedVaultPayload | null {
     const cleanTokens: Record<string, string> = {};
     let count = 0;
     for (const [igId, tok] of Object.entries(parsed.tokens)) {
-      if (count >= 10) break;
+      if (count >= 20) break;
       if (/^[a-zA-Z0-9_-]{1,64}$/.test(igId) && typeof tok === 'string' && tok.length >= 20) {
         cleanTokens[igId] = tok;
         count += 1;
@@ -186,7 +186,63 @@ let cloudTokensHydratedAt = 0;
  * Restaura os tokens Meta de 60 dias do cofre em nuvem (Upstash Redis / cache criptografado)
  * em cold starts de webhooks sem navegador aberto.
  */
+let envTokenOwnerIgIds: Set<string> | null = null;
+let envTokenOwnerResolvedAt = 0;
+
+async function resolveEnvTokenOwners(): Promise<void> {
+  const envToken = readEnvInstagramToken();
+  if (!envToken) {
+    envTokenOwnerIgIds = null;
+    return;
+  }
+  if (envTokenOwnerIgIds && Date.now() - envTokenOwnerResolvedAt < 30 * 60 * 1000) {
+    return;
+  }
+  envTokenOwnerResolvedAt = Date.now();
+  const discovered = new Set<string>();
+  const version = getMetaGraphVersion();
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    try {
+      if (envToken.startsWith('IG')) {
+        const url = new URL(`https://graph.instagram.com/${version}/me`);
+        url.searchParams.set('fields', 'id,user_id');
+        url.searchParams.set('access_token', envToken);
+        const resp = await fetch(url.toString(), { signal: controller.signal });
+        if (resp.ok) {
+          const data = (await resp.json()) as { id?: string; user_id?: string };
+          if (data.id) discovered.add(String(data.id));
+          if (data.user_id) discovered.add(String(data.user_id));
+        }
+      } else {
+        const url = new URL(`https://graph.facebook.com/${version}/me/assigned_instagram_accounts`);
+        url.searchParams.set('fields', 'id');
+        url.searchParams.set('access_token', envToken);
+        const resp = await fetch(url.toString(), { signal: controller.signal });
+        if (resp.ok) {
+          const data = (await resp.json()) as { data?: Array<{ id?: string }> };
+          for (const item of data.data ?? []) {
+            if (item.id) discovered.add(String(item.id));
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch {
+    // Mantém fallback legado se não conseguir resolver agora
+  }
+
+  if (discovered.size > 0) {
+    envTokenOwnerIgIds = discovered;
+  }
+}
+
 export async function ensureCloudMetaTokensHydrated(): Promise<void> {
+  await resolveEnvTokenOwners();
+
   if (encryptedTokensByIgId.size > 0 && Date.now() - cloudTokensHydratedAt < 60_000) {
     return;
   }
@@ -249,15 +305,27 @@ export function getServerAccessTokenForIg(igBusinessAccountId: string): string |
       // continua para o fallback do servidor
     }
   }
-  return readEnvInstagramToken();
+  const envToken = readEnvInstagramToken();
+  if (!envToken) return null;
+  // Em modo multi-conta, evita que o token fixo de uma conta seja usado por engano em outra conta
+  if (envTokenOwnerIgIds && envTokenOwnerIgIds.size > 0) {
+    return envTokenOwnerIgIds.has(igBusinessAccountId) ? envToken : null;
+  }
+  return envToken;
 }
 
 export function getActiveTokenIgAccountIds(): string[] {
-  const ids = Array.from(encryptedTokensByIgId.keys());
+  const unique = new Set<string>(encryptedTokensByIgId.keys());
   if (readEnvInstagramToken()) {
-    ids.push('env_instagram_token');
+    if (envTokenOwnerIgIds && envTokenOwnerIgIds.size > 0) {
+      for (const ownerId of envTokenOwnerIgIds) {
+        unique.add(ownerId);
+      }
+    } else {
+      unique.add('env_instagram_token');
+    }
   }
-  return ids;
+  return Array.from(unique);
 }
 
 function getGraphApiVersion(): string {
@@ -394,7 +462,8 @@ function renderPopupCallbackHtml(payload: Record<string, unknown>, messageText: 
 export function createMetaOAuthRouter(): Router {
   const router = Router();
 
-  router.get('/auth/meta/status', (req: Request, res: Response) => {
+  router.get('/auth/meta/status', async (req: Request, res: Response) => {
+    await ensureCloudMetaTokensHydrated();
     const cookies = parseCookies(req.header('cookie'));
     const vault = cookies[META_VAULT_COOKIE_NAME]
       ? decodeVaultCookie(cookies[META_VAULT_COOKIE_NAME])
@@ -456,6 +525,10 @@ export function createMetaOAuthRouter(): Router {
       response_type: 'code',
       state,
     });
+
+    if (req.query.reselect === '1' || req.query.reselect === 'true') {
+      params.set('auth_type', 'rerequest');
+    }
 
     if (loginConfigId) {
       // Fluxo oficial de Login Unificado da Meta

@@ -189,14 +189,39 @@ export function PostHookWizardModal({
     switchChannel(initialChannel);
   }, [open, initialChannel]);
 
+  const [postsAccountId, setPostsAccountId] = useState<string>('');
+  const [storiesAccountId, setStoriesAccountId] = useState<string>('');
+
+  useEffect(() => {
+    const currentIgId = account?.igBusinessAccountId ?? '';
+    if (postsAccountId && postsAccountId !== currentIgId) {
+      setPosts([]);
+      setPostsLoaded(false);
+      setPostsNotice(null);
+      setPostsAccountId('');
+    }
+    if (storiesAccountId && storiesAccountId !== currentIgId) {
+      setStories([]);
+      setStoriesLoaded(false);
+      setStoriesNotice(null);
+      setStoriesAccountId('');
+    }
+  }, [account?.igBusinessAccountId, postsAccountId, storiesAccountId]);
+
   useEffect(() => {
     if (!open || !account) return;
-    if (channel === 'post' && (!postsLoaded || posts.length === 0)) {
-      void loadPosts(account.igBusinessAccountId);
-    } else if (channel === 'story' && (!storiesLoaded || stories.length === 0)) {
-      void loadStories(account.igBusinessAccountId);
+    const igId = account.igBusinessAccountId;
+    if (channel === 'post' && (!postsLoaded || postsAccountId !== igId)) {
+      setPostsAccountId(igId);
+      void loadPosts(igId);
+    } else if (
+      channel === 'story' &&
+      (!storiesLoaded || storiesAccountId !== igId)
+    ) {
+      setStoriesAccountId(igId);
+      void loadStories(igId);
     }
-  }, [open, account, channel]);
+  }, [open, account, channel, postsLoaded, postsAccountId, storiesLoaded, storiesAccountId]);
 
   useEffect(() => {
     if (!open) return;

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Download, Plus, RefreshCw, Search, Tag } from 'lucide-react';
+import { auth } from '../lib/firebase.ts';
 import {
   createLeadAndIncrementMetrics,
   updateLeadState,
@@ -11,6 +12,7 @@ import {
 interface DashboardViewProps {
   ownerId: string;
   accounts: InstagramAccountRecord[];
+  activeAccountId: string;
   leads: LeadRecord[];
   loading: boolean;
   onNavigateToConnect: () => void;
@@ -42,10 +44,12 @@ function escapeCsvCell(value: string): string {
 export function DashboardView({
   ownerId,
   accounts,
+  activeAccountId,
   leads,
   loading,
   onNavigateToConnect,
 }: DashboardViewProps) {
+  const [accountScope, setAccountScope] = useState<'active' | 'all'>('active');
   const [searchQuery, setSearchQuery] = useState('');
   const [leadFilter, setLeadFilter] = useState<LeadFilter>('all');
   const [selectedTag, setSelectedTag] = useState<string>('all');
@@ -69,24 +73,37 @@ export function DashboardView({
     return map;
   }, [accounts]);
 
+  const activeAccount =
+    accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null;
+
+  const scopedAccounts = useMemo(() => {
+    if (accountScope === 'all' || !activeAccount) return accounts;
+    return [activeAccount];
+  }, [accounts, activeAccount, accountScope]);
+
+  const scopedLeads = useMemo(() => {
+    if (accountScope === 'all' || !activeAccount) return leads;
+    return leads.filter((l) => l.instagramAccountId === activeAccount.id);
+  }, [leads, activeAccount, accountScope]);
+
   const availableTags = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const lead of leads) {
+    for (const lead of scopedLeads) {
       for (const tag of lead.tags) {
         counts.set(tag, (counts.get(tag) ?? 0) + 1);
       }
     }
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [leads]);
+  }, [scopedLeads]);
 
   const metrics = useMemo(() => {
-    const connectedAccounts = accounts.filter((a) => a.status === 'connected').length;
-    const messagesSent = accounts.reduce((sum, a) => sum + (a.messagesSentCount || 0), 0);
+    const connectedAccounts = scopedAccounts.filter((a) => a.status === 'connected').length;
+    const messagesSent = scopedAccounts.reduce((sum, a) => sum + (a.messagesSentCount || 0), 0);
     const leadsCaptured = Math.max(
-      leads.length,
-      accounts.reduce((sum, a) => sum + (a.leadsCapturedCount || 0), 0),
+      scopedLeads.length,
+      scopedAccounts.reduce((sum, a) => sum + (a.leadsCapturedCount || 0), 0),
     );
-    const activeConversations = leads.filter((l) => l.status === 'active').length;
+    const activeConversations = scopedLeads.filter((l) => l.status === 'active').length;
 
     return {
       messagesSent,
@@ -94,11 +111,11 @@ export function DashboardView({
       activeConversations,
       connectedAccounts,
     };
-  }, [accounts, leads]);
+  }, [scopedAccounts, scopedLeads]);
 
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return leads.filter((lead) => {
+    return scopedLeads.filter((lead) => {
       if (leadFilter === 'active' && lead.status !== 'active') return false;
       if (leadFilter === 'human' && !lead.handoffToHuman) return false;
       if (leadFilter === 'resolved' && lead.status !== 'resolved') return false;
@@ -112,10 +129,10 @@ export function DashboardView({
         lead.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [leads, leadFilter, selectedTag, searchQuery]);
+  }, [scopedLeads, leadFilter, selectedTag, searchQuery]);
 
   async function handleSyncInstagramComments() {
-    if (accounts.length === 0) return;
+    if (scopedAccounts.length === 0) return;
     setSyncingComments(true);
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -128,7 +145,10 @@ export function DashboardView({
 
       // 1. Puxa leads pendentes capturados em tempo real pelo webhook (comentários, Stories e DMs)
       try {
-        const liveResp = await fetch('/api/automation/captured-leads');
+        const idToken = await auth.currentUser?.getIdToken();
+        const liveResp = await fetch('/api/automation/captured-leads', {
+          headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+        });
         if (liveResp.ok) {
           const liveData = (await liveResp.json()) as { leads?: SyncedCommentLeadPayload[] };
           const liveLeads = Array.isArray(liveData.leads) ? liveData.leads : [];
@@ -155,10 +175,13 @@ export function DashboardView({
             if (ev.eventId) acked.push(ev.eventId);
           }
 
-          if (acked.length > 0) {
+          if (acked.length > 0 && idToken) {
             await fetch('/api/automation/captured-leads/ack', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
               body: JSON.stringify({ eventIds: acked }),
             }).catch(() => {});
           }
@@ -168,7 +191,7 @@ export function DashboardView({
       }
 
       // 2. Puxa comentários recentes direto das postagens do Instagram via Graph API
-      for (const acc of accounts) {
+      for (const acc of scopedAccounts) {
         const params = new URLSearchParams({
           igBusinessAccountId: acc.igBusinessAccountId,
           ownerUsername: acc.username,
@@ -325,14 +348,46 @@ export function DashboardView({
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div className="max-w-2xl">
+        <div className="max-w-2xl space-y-2">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900 text-balance">
             Visão Geral da Operação
           </h1>
-          <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+          <p className="text-sm leading-relaxed text-slate-600">
             Captura automática ativa: cada comentário, resposta em Story ou DM vira lead com suas
             Tags CRM aqui no painel.
           </p>
+          {accounts.length > 1 && activeAccount && (
+            <div className="inline-flex items-center gap-1 p-1 bg-white border border-violet-200 rounded-lg text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountScope('active');
+                  setSelectedTag('all');
+                }}
+                className={`px-3 py-1 rounded-md font-semibold transition-colors ${
+                  accountScope === 'active'
+                    ? 'bg-violet-700 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Somente @{activeAccount.username}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountScope('all');
+                  setSelectedTag('all');
+                }}
+                className={`px-3 py-1 rounded-md font-semibold transition-colors ${
+                  accountScope === 'all'
+                    ? 'bg-violet-700 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Todas as contas ({accounts.length})
+              </button>
+            </div>
+          )}
         </div>
 
         {accounts.length > 0 && (

@@ -31,12 +31,16 @@ interface DiscoveredAccount {
 interface InstagramConnectViewProps {
   ownerId: string;
   accounts: InstagramAccountRecord[];
+  activeAccountId: string;
+  onSelectAccount: (accountId: string) => void;
   loading: boolean;
 }
 
 export function InstagramConnectView({
   ownerId,
   accounts,
+  activeAccountId,
+  onSelectAccount,
   loading,
 }: InstagramConnectViewProps) {
   const [oauthStatus, setOauthStatus] = useState<MetaOAuthStatus | null>(null);
@@ -145,11 +149,11 @@ export function InstagramConnectView({
     return () => window.removeEventListener('message', handlePopupMessage);
   }, [accounts]);
 
-  async function handleStartMetaOAuth() {
+  async function handleStartMetaOAuth(reselect = false) {
     setConnectingMeta(true);
     setOauthNotice(null);
     try {
-      const response = await fetch('/api/auth/meta/url');
+      const response = await fetch(`/api/auth/meta/url${reselect ? '?reselect=1' : ''}`);
       const data = (await response.json()) as { url?: string; error?: string };
 
       if (!response.ok || !data.url) {
@@ -182,7 +186,7 @@ export function InstagramConnectView({
   async function handleSaveDiscoveredAccount(account: DiscoveredAccount) {
     setOauthNotice(null);
     try {
-      await createInstagramAccount(ownerId, {
+      const createdId = await createInstagramAccount(ownerId, {
         igBusinessAccountId: account.igBusinessAccountId,
         username: account.username,
         displayName: account.displayName,
@@ -191,12 +195,13 @@ export function InstagramConnectView({
         connectionMethod: 'meta_oauth',
         webhookSubscribed: true,
       });
+      onSelectAccount(createdId);
       setDiscoveredAccounts((prev) =>
         prev.filter((item) => item.igBusinessAccountId !== account.igBusinessAccountId),
       );
       setOauthNotice({
         kind: 'success',
-        text: `Conta @${account.username} salva e conectada com sucesso.`,
+        text: `Conta @${account.username} salva, conectada e selecionada como conta ativa!`,
       });
     } catch {
       setOauthNotice({
@@ -213,7 +218,7 @@ export function InstagramConnectView({
     try {
       const igId =
         manualIgId.trim() || `178414${Math.floor(1000000000 + Math.random() * 8999999999)}`;
-      await createInstagramAccount(ownerId, {
+      const createdId = await createInstagramAccount(ownerId, {
         igBusinessAccountId: igId,
         username: manualUsername,
         displayName: manualDisplayName || manualUsername,
@@ -222,6 +227,7 @@ export function InstagramConnectView({
         connectionMethod: 'sandbox',
         webhookSubscribed: true,
       });
+      onSelectAccount(createdId);
 
       setManualUsername('');
       setManualDisplayName('');
@@ -389,7 +395,7 @@ export function InstagramConnectView({
 
             <button
               type="button"
-              onClick={() => void handleStartMetaOAuth()}
+              onClick={() => void handleStartMetaOAuth(false)}
               disabled={connectingMeta}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
@@ -398,16 +404,29 @@ export function InstagramConnectView({
                 {connectingMeta
                   ? 'Abrindo Meta...'
                   : oauthStatus?.sessionPersisted
-                    ? 'Renovar ou Adicionar Conta via Meta (OAuth)'
+                    ? 'Renovar Conexão Meta (OAuth)'
                     : metaReady
                       ? 'Conectar Instagram via Meta (OAuth)'
                       : 'Iniciar OAuth da Meta (requer Secrets)'}
               </span>
             </button>
+
+            {accounts.length > 0 && metaReady && (
+              <button
+                type="button"
+                onClick={() => void handleStartMetaOAuth(true)}
+                disabled={connectingMeta}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-violet-800 bg-violet-50 border border-violet-200 rounded-md hover:bg-violet-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar outra conta do Instagram (OAuth)</span>
+              </button>
+            )}
+
             <p className="text-[11px] leading-relaxed text-slate-500">
               Dica: na janela da Meta, selecione em <strong>Portfólio empresarial</strong> a empresa
-              dona da sua conta (ex.: <strong>Fluent&apos;s student</strong>) para evitar avisos de
-              compartilhamento. A sessão fica salva automaticamente por 60 dias.
+              dona da sua conta (ex.: <strong>Fluent&apos;s student</strong>) e marque todas as contas
+              do Instagram que deseja gerenciar no mesmo painel. A sessão fica salva por 60 dias.
             </p>
           </div>
         </section>
@@ -580,78 +599,116 @@ export function InstagramConnectView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {accounts.map((acc) => (
-                  <tr key={acc.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <div className="font-semibold text-slate-900">@{acc.username}</div>
-                      <div className="text-slate-500">{acc.displayName}</div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
-                      {acc.igBusinessAccountId}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
-                      {acc.connectionMethod === 'meta_oauth' ? 'Meta OAuth' : 'Sandbox'}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleWebhook(acc)}
-                        className={`font-medium ${
-                          acc.webhookSubscribed ? 'text-emerald-700' : 'text-slate-500'
-                        } hover:underline`}
-                      >
-                        {acc.webhookSubscribed ? 'Inscrito' : 'Inativo'}
-                      </button>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <span
-                        className={
-                          acc.status === 'connected'
-                            ? 'font-medium text-emerald-700'
-                            : 'font-medium text-amber-700'
-                        }
-                      >
-                        {acc.status === 'connected' ? 'Ativa' : 'Pausada'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-3">
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleAccountStatus(acc)}
-                        className="font-medium text-blue-700 hover:text-blue-900"
-                      >
-                        {acc.status === 'connected' ? 'Pausar' : 'Ativar'}
-                      </button>
-                      {confirmDeleteId === acc.id ? (
-                        <span className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleConfirmDelete(acc.id)}
-                            className="font-semibold text-red-700 hover:text-red-900"
-                          >
-                            Confirmar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="text-slate-500 hover:text-slate-800"
-                          >
-                            Cancelar
-                          </button>
-                        </span>
-                      ) : (
+                {accounts.map((acc) => {
+                  const isActiveInPanel = acc.id === activeAccountId;
+                  const hasLiveToken = Boolean(
+                    oauthStatus?.activeTokenIgAccountIds?.includes(acc.igBusinessAccountId) ||
+                      (accounts.length <= 1 &&
+                        oauthStatus?.activeTokenIgAccountIds?.includes('env_instagram_token')),
+                  );
+                  return (
+                    <tr
+                      key={acc.id}
+                      className={`transition-colors ${
+                        isActiveInPanel ? 'bg-violet-50/50' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-semibold text-slate-900 flex items-center gap-2">
+                          <span>@{acc.username}</span>
+                          {isActiveInPanel && (
+                            <span className="px-2 py-0.5 text-[10px] font-bold text-violet-800 bg-violet-100 rounded-md">
+                              Ativa no painel
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-slate-500">{acc.displayName}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                        {acc.igBusinessAccountId}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="text-slate-600">
+                          {acc.connectionMethod === 'meta_oauth' ? 'Meta OAuth' : 'Sandbox'}
+                        </div>
+                        <div
+                          className={`text-[10px] font-medium ${
+                            hasLiveToken ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {hasLiveToken ? 'Token 24h ativo' : 'Autorizar via OAuth'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(acc.id)}
-                          aria-label={`Remover @${acc.username}`}
-                          className="inline-flex items-center text-slate-400 hover:text-red-700 align-middle"
+                          onClick={() => void handleToggleWebhook(acc)}
+                          className={`font-medium ${
+                            acc.webhookSubscribed ? 'text-emerald-700' : 'text-slate-500'
+                          } hover:underline`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {acc.webhookSubscribed ? 'Inscrito' : 'Inativo'}
                         </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={
+                            acc.status === 'connected'
+                              ? 'font-medium text-emerald-700'
+                              : 'font-medium text-amber-700'
+                          }
+                        >
+                          {acc.status === 'connected' ? 'Ativa' : 'Pausada'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-3">
+                        {!isActiveInPanel && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectAccount(acc.id)}
+                            className="font-semibold text-violet-700 hover:text-violet-900"
+                          >
+                            Usar conta
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleAccountStatus(acc)}
+                          className="font-medium text-blue-700 hover:text-blue-900"
+                        >
+                          {acc.status === 'connected' ? 'Pausar' : 'Ativar'}
+                        </button>
+                        {confirmDeleteId === acc.id ? (
+                          <span className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmDelete(acc.id)}
+                              className="font-semibold text-red-700 hover:text-red-900"
+                            >
+                              Confirmar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="text-slate-500 hover:text-slate-800"
+                            >
+                              Cancelar
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(acc.id)}
+                            aria-label={`Remover @${acc.username}`}
+                            className="inline-flex items-center text-slate-400 hover:text-red-700 align-middle"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
